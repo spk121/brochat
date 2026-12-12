@@ -9,7 +9,7 @@ I've thought of which stupid name I was going to give to Blog Engine 2025.  I st
 
 I never made much progress on Blog Engine 2024. The theme for Blog Engine 2024 was to learn to be cloud native.  I learned a lot about cloud native: I learned that it is expensive.
 
-For Blog Engine 2025, I'm going to focus on usability.  I want to be able to instantly post a quick text or photo. 
+For Blog Engine 2025, I'm going to focus on usability.  I want to be able to instantly post a quick text or photo.
 1. I want it to be as easy to post on my own blog as it is to Twitter or Instagram.
    a. I should be able to take a pic from my phone straight into a blog post, like Instagram.
    b. I should be able to choose a pic already saved on my phone's gallery, preview it, and make a post.
@@ -19,20 +19,76 @@ For Blog Engine 2025, I'm going to focus on usability.  I want to be able to ins
 4. Create the ability to stream my personal music collection to me alone.  To stream my own music collection just to me seems legal as fair use, as far as I can tell.
 5. Create some websockets app to practice that technology. Perhaps a chat room?
 
-## Gopher and BBS
-I always have this notion that it would be cool to allow my content to be visible as Gopher or BBS.  Maybe I'll get to that, too.
+## What works now
+
+- **Posting from a phone.** One text box, a *Take photo* button that opens
+  the camera, and a *Choose photos* button for the gallery, with previews.
+  Up to four photos per post.
+- **Photos are handled properly.** They're turned upright using the
+  camera's rotation tag, resized, and re-encoded, which also strips
+  metadata such as GPS location.
+- **Light formatting:** `**bold**`, `*italic*`, `` `code` ``,
+  `[links](https://…)`, bare links, `#hashtags` and `@mentions`.
+- **Reading:** a public feed, permalinks, tag pages, author pages,
+  older/newer paging and an Atom feed at `/feed.xml`.
+- **A handful of friends as authors.** There is no public sign-up. Any
+  author can make a single-use invite link for a friend, switch an
+  account off or back on, or make a password-reset link for someone who
+  is locked out. There's no email to configure: you send the links
+  yourself.
+- **Security:** bcrypt passwords, login throttling, CSRF tokens on
+  every form, a strict Content-Security-Policy, and no inline scripts or
+  styles. Pages work without JavaScript; the little JS there is only
+  adds previews and niceties.
+
+Still to come: the private music stream and a websocket chat (goals 4
+and 5 above).
 
 ## Tech
-LNSP stack:
+
+LNSP stack, no framework:
 - Linux
 - nginx
 - SQLite
-- PHP
+- PHP 8.3
+
+The app has no runtime dependencies. Composer is only for the dev tools
+(PHPUnit, PHPStan, PHP-CS-Fixer).
+
+```
+public/index.php     the only PHP file the web server runs (front controller)
+public/assets/       CSS and JS
+src/                 the application (BroChat\ namespace)
+templates/           plain-PHP views
+migrations/          numbered SQL files, applied by `bin/brochat migrate`
+bin/brochat          command-line admin tool
+deploy/, install.sh  nginx + PHP-FPM deployment for Ubuntu 24.04
+tests/               PHPUnit unit and integration tests
+```
+
+## Hacking on it
+
+```bash
+composer install
+cp config/brochat.example.ini config/brochat.ini
+php bin/brochat migrate
+php bin/brochat add-author yourname "Your Name"
+composer serve          # http://127.0.0.1:8080
+```
+
+`composer check` runs the code-style check, PHPStan and the tests, which
+is what CI runs.
+
+To install it on a server, see [INSTALL.md](INSTALL.md).
 
 ## Objective goals and Extra Credit
 Most importantly, I want this to be usable from my phone. On my old blogs, I never posted ephemeral content because they were mostly set up to create long-form content. I want it to be as easy to send my nonsense photos and tweets to my own site as it is to the social media sites.
 
 I want a private streaming channel of my punk rock music archive, if I can figure out how to do it without getting flagged or accidentally making it public in a way that violates copyright law.
 
-And, for extra credit, I'd like to create BBS and Gopher front-ends so that the content can be seen via other protocol.
+# A WARNING
 
+I called this project Bro Chat because I thought it was a funny name.
+But, for the love of all that is holy, do not attempt to look at
+`brochat.com`.  It is, as of 2025, a scam site; I have nothing to
+do with that.
