@@ -76,9 +76,15 @@ final class AccountController extends Controller
             return $this->form($user->displayName, $user->bio, passwordErrors: $errors);
         }
 
-        $this->users->setPassword($user->id, $password);
-        // That logged out every session; log this one back in under the new password.
-        $this->auth->login($this->users->find($user->id) ?? $user);
+        // Only if nobody changed the password since this session was checked; that also
+        // means the current password verified above is the one being replaced.
+        if (!$this->users->setPassword($user->id, $password, $user->sessionEpoch)) {
+            $this->auth->logout();
+
+            return $this->redirect('/login', 'Your password was changed elsewhere. Log in again.');
+        }
+        // That ended every session; continue this one under the epoch this change produced.
+        $this->auth->login($user->withSessionEpoch($user->sessionEpoch + 1));
 
         return $this->redirect('/account', 'Password changed.');
     }

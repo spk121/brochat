@@ -11,6 +11,7 @@ use BroChat\Database;
 use BroChat\Http\HttpException;
 use BroChat\Http\Request;
 use BroChat\Http\Response;
+use BroChat\Model\User;
 use BroChat\Repository\TokenRepository;
 use BroChat\Repository\UserRepository;
 use BroChat\View;
@@ -143,20 +144,17 @@ final class AuthController extends Controller
             return $this->page('reset', ['resetUser' => $user, 'errors' => $errors], 'Choose a new password', 422);
         }
 
-        $consumed = $this->db->transaction(function () use ($reset, $user, $password): bool {
+        // Use the link, change the password and read back the result in one transaction,
+        // so the session below gets exactly the epoch this change produced.
+        $user = $this->db->transaction(function () use ($reset, $user, $password): ?User {
             if (!$this->tokens->consumePasswordReset($reset['id'])) {
-                return false;
+                return null;
             }
             $this->users->setPassword($user->id, $password);
 
-            return true;
-        });
-        if (!$consumed) {
-            throw self::deadLink();
-        }
+            return $this->users->find($user->id);
+        }) ?? throw self::deadLink();
 
-        // Reload: changing the password logged out every session, including this user's old one.
-        $user = $this->users->find($user->id) ?? throw self::deadLink();
         if (!$user->isActive) {
             return $this->redirect('/', 'Password changed, but this account is switched off. Ask another author to turn it back on.');
         }

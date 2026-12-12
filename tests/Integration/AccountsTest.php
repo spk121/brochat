@@ -235,4 +235,43 @@ final class AccountsTest extends AppTestCase
         // Multi-byte characters count by bytes: 25 × 3 bytes = 75.
         self::assertNotSame([], \BroChat\Repository\UserRepository::validatePassword(str_repeat('€', 25), str_repeat('€', 25)));
     }
+
+    public function testChangingPasswordCancelsOutstandingResetLinks(): void
+    {
+        $mike = $this->createAuthor('mike');
+        $token = $this->app->tokens->createPasswordReset($mike->id, null);
+        $this->loginAs($mike);
+
+        $this->post('/account/password', [
+            'current_password' => 'correct horse', 'password' => 'brand new pass', 'password_confirm' => 'brand new pass',
+        ]);
+
+        $this->logout();
+        self::assertSame(404, $this->get("/reset/{$token}")->status);
+    }
+
+    public function testSwitchingAnAccountOffAndOnEndsItsOldSessions(): void
+    {
+        $dave = $this->createAuthor('dave');
+        $this->loginAs($dave);
+        $davesOldSession = $this->session;
+
+        // Dave's session makes no request while the account is off.
+        $this->app->users->setActive($dave->id, false);
+        $this->app->users->setActive($dave->id, true);
+
+        $this->session = $davesOldSession;
+        self::assertRedirect($this->get('/write'), '/login?next=%2Fwrite');
+    }
+
+    public function testPasswordChangeFailsIfCredentialsChangedSinceTheSessionStarted(): void
+    {
+        $mike = $this->createAuthor('mike');
+
+        // A request validated under epoch 0, racing a reset that already moved the account on.
+        self::assertTrue($this->app->users->setPassword($mike->id, 'reset password', null));
+        self::assertFalse($this->app->users->setPassword($mike->id, 'attacker password', expectedEpoch: 0));
+
+        self::assertNotNull($this->app->users->verifyCredentials('mike', 'reset password'));
+    }
 }

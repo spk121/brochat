@@ -14,6 +14,7 @@ use Throwable;
 final class Database
 {
     private readonly PDO $pdo;
+    private int $transactionDepth = 0;
 
     public function __construct(string $dsn)
     {
@@ -117,6 +118,7 @@ final class Database
      *
      * The transaction is IMMEDIATE: it takes SQLite's write lock up front, so
      * a read-then-write inside $work cannot interleave with another writer.
+     * Nested calls join the outer transaction.
      *
      * @template T
      * @param callable(): T $work
@@ -124,7 +126,17 @@ final class Database
      */
     public function transaction(callable $work): mixed
     {
+        if ($this->transactionDepth > 0) {
+            $this->transactionDepth++;
+            try {
+                return $work();
+            } finally {
+                $this->transactionDepth--;
+            }
+        }
+
         $this->pdo->exec('BEGIN IMMEDIATE');
+        $this->transactionDepth = 1;
         try {
             $result = $work();
             $this->pdo->exec('COMMIT');
@@ -133,6 +145,8 @@ final class Database
         } catch (Throwable $e) {
             $this->pdo->exec('ROLLBACK');
             throw $e;
+        } finally {
+            $this->transactionDepth = 0;
         }
     }
 }

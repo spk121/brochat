@@ -35,4 +35,19 @@ final readonly class User
             sessionEpoch: (int) ($row['session_epoch'] ?? 0),
         );
     }
+
+    public function withSessionEpoch(int $sessionEpoch): self
+    {
+        return new self(
+            $this->id,
+            $this->username,
+            $this->displayName,
+            $this->bio,
+            $this->isActive,
+            $this->invitedBy,
+            $this->lastLoginAt,
+            $this->createdAt,
+            $sessionEpoch,
+        );
+    }
 }

@@ -79,8 +79,14 @@ final class PhotoProcessor
             width: imagesx($full),
             height: imagesy($full),
         );
-        $this->save($full, $processed->filename, $extension);
-        $this->save($thumb, $processed->thumbnail, $extension);
+        try {
+            $this->save($full, $processed->filename, $extension);
+            $this->save($thumb, $processed->thumbnail, $extension);
+        } catch (\Throwable $e) {
+            // Don't leave half a photo behind: the caller never learns these names.
+            $this->deleteFiles($processed->filename, $processed->thumbnail);
+            throw $e;
+        }
 
         return $processed;
     }

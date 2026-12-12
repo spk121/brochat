@@ -77,9 +77,10 @@ final class UserRepository
 
         if (password_needs_rehash($hash, PASSWORD_DEFAULT)) {
             // Same password, stronger hash: not a credential change, so sessions stay valid.
+            // Only if the hash is still the one we checked, so a concurrent reset isn't undone.
             $this->db->execute(
-                'UPDATE users SET password_hash = ? WHERE id = ?',
-                [password_hash($password, PASSWORD_DEFAULT), (int) $row['id']],
+                'UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?',
+                [password_hash($password, PASSWORD_DEFAULT), (int) $row['id'], $hash],
             );
         }
 
@@ -87,14 +88,30 @@ final class UserRepository
     }
 
     /**
-     * Replace a password. This ends every existing session for the user.
+     * Replace a password. This ends every existing session for the user and
+     * cancels their unused password-reset links.
+     *
+     * @param ?int $expectedEpoch if given, only change the password if the account's
+     *        session epoch is still this, i.e. nobody has changed the password since
+     * @return bool false if $expectedEpoch no longer matched and nothing changed
      */
-    public function setPassword(int $userId, string $password): void
+    public function setPassword(int $userId, string $password, ?int $expectedEpoch = null): bool
     {
-        $this->db->execute(
-            'UPDATE users SET password_hash = ?, session_epoch = session_epoch + 1, updated_at = ? WHERE id = ?',
-            [password_hash($password, PASSWORD_DEFAULT), Clock::now(), $userId],
-        );
+        $hash = password_hash($password, PASSWORD_DEFAULT);
+
+        return $this->db->transaction(function () use ($userId, $hash, $expectedEpoch): bool {
+            $changed = $this->db->execute(
+                'UPDATE users SET password_hash = ?, session_epoch = session_epoch + 1, updated_at = ?
+                 WHERE id = ? AND (? IS NULL OR session_epoch = ?)',
+                [$hash, Clock::now(), $userId, $expectedEpoch, $expectedEpoch],
+            );
+            if ($changed !== 1) {
+                return false;
+            }
+            $this->db->execute('DELETE FROM password_resets WHERE user_id = ? AND used_at IS NULL', [$userId]);
+
+            return true;
+        });
     }
 
     public function updateProfile(int $userId, string $displayName, string $bio): void
@@ -105,11 +122,15 @@ final class UserRepository
         );
     }
 
+    /**
+     * Switch an account on or off. Switching off also ends its sessions, so they
+     * stay ended even if the account is switched back on before they make a request.
+     */
     public function setActive(int $userId, bool $active): void
     {
         $this->db->execute(
-            'UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?',
-            [$active ? 1 : 0, Clock::now(), $userId],
+            'UPDATE users SET is_active = ?, session_epoch = session_epoch + ?, updated_at = ? WHERE id = ?',
+            [$active ? 1 : 0, $active ? 0 : 1, Clock::now(), $userId],
         );
     }
 
