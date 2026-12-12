@@ -43,12 +43,21 @@ For Blog Engine 2025, I'm going to focus on usability.  I want to be able to ins
   framing, masking, fragmentation, ping/pong, close) on top of
   `stream_select()`, because practising that was the point. Without
   JavaScript it's an ordinary form.
+- **Your music collection, streamed** at `/music`, for logged-in
+  authors only. Copy your music into a folder on the server; a scan
+  reads each file's own tags (ID3v1/v2, FLAC, Ogg Vorbis/Opus, MP4/M4A,
+  WAV — with a small hand-written parser, no libraries) and cover art,
+  falling back to Artist/Album/NN Title folder names. Browse albums,
+  search, play an album or shuffle it; the player keeps going while you
+  browse and works with phone lock-screen controls. Files are sent as
+  they are, never converted, and nginx streams them once PHP has checked
+  the login.
 - **Security:** bcrypt passwords, login throttling, CSRF tokens on
   every form, a strict Content-Security-Policy, and no inline scripts or
   styles. Pages work without JavaScript; the little JS there is only
   adds previews and niceties.
 
-Still to come: the private music stream (goal 4 above).
+All five goals above are done (Gopher is not happening).
 
 ## Tech
 
@@ -69,6 +78,7 @@ templates/           plain-PHP views
 migrations/          numbered SQL files, applied by `bin/brochat migrate`
 bin/brochat          command-line admin tool
 src/Chat/WebSocket/  the WebSocket server; src/Chat/ is the chat room on top of it
+src/Music/           the tag reader and library scanner
 deploy/, install.sh  nginx + PHP-FPM + systemd deployment for Ubuntu 24.04
 tests/               PHPUnit unit and integration tests
 ```
@@ -94,6 +104,10 @@ composer chat
 The chat server only accepts pages from `base_url`'s origin, so browse
 to the same host name that `base_url` uses (`localhost`, not
 `127.0.0.1`).
+
+For music, point `music_dir` in `config/brochat.ini` at a folder of
+music (leave `music_accel_prefix` empty, so PHP sends the files) and
+run `php bin/brochat music-scan`.
 
 `composer check` runs the code-style check, PHPStan and the tests, which
 is what CI runs.

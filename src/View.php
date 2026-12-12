@@ -157,6 +157,19 @@ final class View
         return Clock::parse($stored)->setTimezone(new DateTimeZone($this->config->timezone))->format('j M, g:i a');
     }
 
+    /** Seconds as "3:05" or "1:02:03". */
+    public function duration(?float $seconds): string
+    {
+        if ($seconds === null) {
+            return '';
+        }
+        $total = (int) round($seconds);
+        $hours = intdiv($total, 3600);
+        $clock = sprintf('%d:%02d', intdiv($total % 3600, 60), $total % 60);
+
+        return $hours > 0 ? sprintf('%d:%s', $hours, str_pad($clock, 5, '0', STR_PAD_LEFT)) : $clock;
+    }
+
     /** A stored UTC timestamp in the site's timezone, for people to read. */
     public function date(string $stored): string
     {

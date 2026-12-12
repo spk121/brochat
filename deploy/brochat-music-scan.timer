@@ -1,0 +1,12 @@
+# Rescans the music hourly. A scan of an unchanged collection only looks at
+# file sizes and dates, so it's cheap. For new music right away:
+#   sudo systemctl start brochat-music-scan
+[Unit]
+Description=Hourly BroChat music library scan
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

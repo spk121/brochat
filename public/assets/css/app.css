@@ -399,3 +399,69 @@ p.errors { padding-left: 1rem; }
 .chat-form .errors, .chat-form .chat-error { flex-basis: 100%; }
 .chat-form textarea { flex: 1 1 16rem; min-height: 3rem; margin: 0; }
 .chat-error { margin: 0; color: var(--accent); }
+
+/* ---------- Music ---------- */
+
+.music-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; }
+.music-header h1 { margin: 0; }
+.music-header h1 a { color: var(--text); text-decoration: none; }
+.music-search { display: flex; gap: 0.5rem; flex: 1 1 18rem; max-width: 26rem; }
+.music-search input { margin: 0; flex: 1; }
+.music-back { margin: 0 0 1rem; }
+
+.album-grid {
+    list-style: none;
+    margin: 1rem 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+    gap: 1.25rem 1rem;
+}
+.album-grid a { display: block; color: var(--text); text-decoration: none; }
+.album-grid a:hover .album-title { color: var(--accent); }
+.album-grid .album-cover { width: 100%; height: auto; aspect-ratio: 1; }
+.album-title { display: block; margin-top: 0.4rem; font-weight: bold; overflow-wrap: anywhere; }
+.album-grid .album-artist { display: block; font-size: 0.85rem; }
+
+.album-cover { display: block; object-fit: cover; border-radius: var(--radius); background: var(--surface); }
+.album-cover-blank { display: flex; align-items: center; justify-content: center; font-size: 2.5rem; color: var(--muted); border: 1px solid var(--border); }
+
+.album-header { display: flex; flex-wrap: wrap; gap: 1rem 1.5rem; align-items: flex-end; margin-bottom: 1.5rem; }
+.album-header .album-cover { width: min(200px, 40vw); height: auto; aspect-ratio: 1; }
+.album-header h1 { margin: 0 0 0.25rem; }
+.album-header p { margin: 0 0 0.5rem; }
+
+.track-list { list-style: none; margin: 0 0 2rem; padding: 0; }
+.track { display: flex; gap: 0.75rem; align-items: baseline; padding: 0.55rem 0.25rem; border-bottom: 1px solid var(--border); }
+.track-number { width: 2.2rem; text-align: right; flex: none; font-size: 0.85rem; }
+.track-main { flex: 1; min-width: 0; }
+.track-link { color: var(--text); text-decoration: none; }
+.track-link:hover { color: var(--accent); }
+.track-artist { display: block; font-size: 0.85rem; }
+.track-duration { flex: none; font-size: 0.85rem; }
+.track.playing .track-link { color: var(--ok); font-weight: bold; }
+.track.playing .track-number::before { content: "▶ "; color: var(--ok); }
+.track.unplayable .track-link { color: var(--muted); text-decoration: line-through; }
+
+.player {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 10;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    padding: 0.5rem 1rem calc(0.5rem + env(safe-area-inset-bottom));
+    background: var(--surface);
+    border-top: 2px solid var(--accent);
+}
+.player[hidden] { display: none; }
+.player-cover { width: 48px; height: 48px; object-fit: cover; border-radius: 4px; flex: none; }
+.player-info { flex: 1 1 10rem; min-width: 0; display: flex; flex-direction: column; }
+.player-title, .player-artist { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player-title { color: var(--text); font-weight: bold; text-decoration: none; }
+.player-artist { font-size: 0.8rem; }
+.player-controls { display: flex; gap: 0.25rem; }
+.player-controls button { font-size: 1.4rem; padding: 0.25rem 0.5rem; text-decoration: none; color: var(--text); }
+.player-audio { flex: 1 1 18rem; min-width: 0; height: 40px; }
+body.has-player { padding-bottom: 8rem; }
