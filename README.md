@@ -1,4 +1,7 @@
 # Blog Engine 2025
+
+[![CI](https://github.com/spk121/brochat/actions/workflows/ci.yml/badge.svg)](https://github.com/spk121/brochat/actions/workflows/ci.yml)
+
 It is a new year.  Are you even a hacker if you aren't making another pointless blog engine?
 
 I've thought of which stupid name I was going to give to Blog Engine 2025.  I started off calling it the Half-Butt Blog Engine, but, to fit in the 2025 vibe, I'm going to call it...
@@ -19,7 +22,14 @@ For Blog Engine 2025, I'm going to focus on usability.  I want to be able to ins
 4. Create the ability to stream my personal music collection to me alone.  To stream my own music collection just to me seems legal as fair use, as far as I can tell.
 5. Create some websockets app to practice that technology. Perhaps a chat room?
 
-## What works now
+## Status
+
+**Finished.** Everything below works and the tests pass, and there's
+an install script for an Ubuntu 24.04 server (see
+[INSTALL.md](INSTALL.md)). It was a learning project, though: it isn't
+running anywhere and I'm not planning to develop it further.
+
+## What it does
 
 - **Posting from a phone.** One text box, a *Take photo* button that opens
   the camera, and a *Choose photos* button for the gallery, with previews.
@@ -57,7 +67,7 @@ For Blog Engine 2025, I'm going to focus on usability.  I want to be able to ins
   styles. Pages work without JavaScript; the little JS there is only
   adds previews and niceties.
 
-All five goals above are done (Gopher is not happening).
+All five goals above are done.
 
 ## Tech
 
@@ -118,6 +128,14 @@ To install it on a server, see [INSTALL.md](INSTALL.md).
 Most importantly, I want this to be usable from my phone. On my old blogs, I never posted ephemeral content because they were mostly set up to create long-form content. I want it to be as easy to send my nonsense photos and tweets to my own site as it is to the social media sites.
 
 I want a private streaming channel of my punk rock music archive, if I can figure out how to do it without getting flagged or accidentally making it public in a way that violates copyright law.
+
+Both happened: posting from the phone is one text box and a camera
+button, and the music is only ever sent to someone who is logged in
+(nginx refuses the files to everyone else).
+
+## License
+
+GPL-3.0-or-later; see [LICENSE](LICENSE).
 
 # A WARNING
 
