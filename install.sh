@@ -60,6 +60,13 @@ if [[ ! -f /etc/nginx/sites-available/brochat ]] || ! grep -q certbot /etc/nginx
     fill "$SOURCE_DIR/deploy/nginx.conf" > /etc/nginx/sites-available/brochat
 fi
 ln -sf /etc/nginx/sites-available/brochat /etc/nginx/sites-enabled/brochat
+install -d -m 755 /etc/nginx/snippets
+cp "$SOURCE_DIR/deploy/nginx-chat.conf" /etc/nginx/snippets/brochat-chat.conf
+if ! grep -q 'snippets/brochat-chat.conf' /etc/nginx/sites-available/brochat; then
+    echo "NOTE: /etc/nginx/sites-available/brochat predates the chat. Add this line inside" >&2
+    echo "      each server block, next to 'location / {', then run: sudo systemctl reload nginx" >&2
+    echo "          include snippets/brochat-chat.conf;" >&2
+fi
 
 cat > /usr/local/bin/brochat <<WRAPPER
 #!/bin/sh
@@ -70,6 +77,12 @@ chmod 755 /usr/local/bin/brochat
 
 say "Updating the database"
 brochat migrate
+
+say "Starting the chat server"
+fill "$SOURCE_DIR/deploy/brochat-chat.service" > /etc/systemd/system/brochat-chat.service
+systemctl daemon-reload
+systemctl enable brochat-chat
+systemctl restart brochat-chat
 
 nginx -t
 systemctl reload "php${PHP_VERSION}-fpm" nginx

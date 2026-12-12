@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace BroChat\Console;
 
 use BroChat\App;
+use BroChat\Chat\ChatServer;
+use BroChat\Chat\WebSocket\Server;
 use BroChat\Migrator;
+use DateTimeZone;
 
 /**
  * Command-line administration: `bin/brochat <command>`.
@@ -23,6 +26,8 @@ final class Cli
           reset-link <username>       Print a single-use password-reset link.
           authors                     List authors.
           backup <file>               Write a consistent copy of the database to <file>.
+          chat-server [address]       Run the chat's WebSocket server (default: chat_listen
+                                      from the config, tcp://127.0.0.1:8765).
 
         TXT;
 
@@ -46,6 +51,7 @@ final class Cli
                 'reset-link' => $this->resetLink($args[0] ?? ''),
                 'authors' => $this->authors(),
                 'backup' => $this->backup($args[0] ?? ''),
+                'chat-server' => $this->chatServer($args[0] ?? $this->app->config->chatListen),
                 'help', '--help', '-h' => $this->help(),
                 default => $this->fail("Unknown command: {$command}\n\n" . self::USAGE),
             };
@@ -123,6 +129,40 @@ final class Cli
         // VACUUM INTO makes a consistent, compacted copy even while the site is in use.
         $this->app->db->execute('VACUUM INTO ?', [$file]);
         $this->out("Database copied to {$file}. Remember to back up the media directory too: {$this->app->config->mediaDir}");
+
+        return 0;
+    }
+
+    private function chatServer(string $address): int
+    {
+        $config = $this->app->config;
+        $log = static function (string $line): void {
+            fwrite(STDERR, '[' . date('Y-m-d H:i:s') . "] {$line}\n");
+        };
+        $room = new ChatServer(
+            $this->app->users,
+            $this->app->chat,
+            $this->app->chatTickets,
+            $this->app->formatter,
+            $config->origin(),
+            new DateTimeZone($config->timezone),
+            $log,
+        );
+        $server = new Server($room, $log);
+        $bound = $server->listen($address);
+
+        if (function_exists('pcntl_async_signals')) {
+            pcntl_async_signals(true);
+            foreach ([SIGTERM, SIGINT] as $signal) {
+                pcntl_signal($signal, static function () use ($server, $log): void {
+                    $log('Shutting down');
+                    $server->stop();
+                });
+            }
+        }
+
+        $log("Chat server listening on {$bound}; accepting pages from {$config->origin()}");
+        $server->run();
 
         return 0;
     }

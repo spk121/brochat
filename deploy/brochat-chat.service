@@ -1,0 +1,23 @@
+# The chat's WebSocket server. install.sh fills in @APP_DIR@, @DATA_DIR@ and @CONFIG_FILE@.
+[Unit]
+Description=BroChat chat server
+After=network.target
+
+[Service]
+User=www-data
+Group=www-data
+Environment=BROCHAT_CONFIG=@CONFIG_FILE@
+ExecStart=/usr/bin/php @APP_DIR@/bin/brochat chat-server
+Restart=always
+RestartSec=2
+
+# It only needs to read the code and write to the data directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=@DATA_DIR@
+
+[Install]
+WantedBy=multi-user.target

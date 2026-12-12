@@ -36,13 +36,19 @@ For Blog Engine 2025, I'm going to focus on usability.  I want to be able to ins
   account off or back on, or make a password-reset link for someone who
   is locked out. There's no email to configure: you send the links
   yourself.
+- **A live chat room for the authors** at `/chat`: messages appear
+  instantly over a WebSocket, with who's-here-now, catch-up after a
+  dropped connection, and the same light formatting as posts. The
+  WebSocket server is hand-written in plain PHP (RFC 6455: handshake,
+  framing, masking, fragmentation, ping/pong, close) on top of
+  `stream_select()`, because practising that was the point. Without
+  JavaScript it's an ordinary form.
 - **Security:** bcrypt passwords, login throttling, CSRF tokens on
   every form, a strict Content-Security-Policy, and no inline scripts or
   styles. Pages work without JavaScript; the little JS there is only
   adds previews and niceties.
 
-Still to come: the private music stream and a websocket chat (goals 4
-and 5 above).
+Still to come: the private music stream (goal 4 above).
 
 ## Tech
 
@@ -62,7 +68,8 @@ src/                 the application (BroChat\ namespace)
 templates/           plain-PHP views
 migrations/          numbered SQL files, applied by `bin/brochat migrate`
 bin/brochat          command-line admin tool
-deploy/, install.sh  nginx + PHP-FPM deployment for Ubuntu 24.04
+src/Chat/WebSocket/  the WebSocket server; src/Chat/ is the chat room on top of it
+deploy/, install.sh  nginx + PHP-FPM + systemd deployment for Ubuntu 24.04
 tests/               PHPUnit unit and integration tests
 ```
 
@@ -73,8 +80,20 @@ composer install
 cp config/brochat.example.ini config/brochat.ini
 php bin/brochat migrate
 php bin/brochat add-author yourname "Your Name"
-composer serve          # http://127.0.0.1:8080
+composer serve          # then open http://localhost:8080
 ```
+
+For the chat, run the WebSocket server in a second terminal, and set
+`chat_url = "ws://localhost:8765"` in `config/brochat.ini`, because PHP's
+built-in web server can't forward WebSockets the way nginx does:
+
+```bash
+composer chat
+```
+
+The chat server only accepts pages from `base_url`'s origin, so browse
+to the same host name that `base_url` uses (`localhost`, not
+`127.0.0.1`).
 
 `composer check` runs the code-style check, PHPStan and the tests, which
 is what CI runs.

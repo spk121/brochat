@@ -32,6 +32,10 @@
             "php bin/brochat migrate",
             "php -S 127.0.0.1:8080 -t public public/index.php"
         ],
+        "chat": [
+            "Composer\\Config::disableProcessTimeout",
+            "php bin/brochat chat-server"
+        ],
         "test": "phpunit",
         "analyse": "phpstan analyse",
         "lint": "php-cs-fixer fix --dry-run --diff",
