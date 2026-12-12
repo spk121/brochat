@@ -7,6 +7,7 @@ namespace BroChat\Controller;
 use BroChat\Auth\Auth;
 use BroChat\Auth\LoginResult;
 use BroChat\Auth\Session;
+use BroChat\Database;
 use BroChat\Http\HttpException;
 use BroChat\Http\Request;
 use BroChat\Http\Response;
@@ -25,6 +26,7 @@ final class AuthController extends Controller
         Auth $auth,
         private readonly UserRepository $users,
         private readonly TokenRepository $tokens,
+        private readonly Database $db,
     ) {
         parent::__construct($view, $session, $auth);
     }
@@ -102,8 +104,15 @@ final class AuthController extends Controller
             ], 'Join', 422);
         }
 
-        $user = $this->users->create($username, $displayName, $request->input('password'), $invite->createdBy);
-        $this->tokens->markInviteUsed($invite->id, $user->id);
+        $user = $this->db->transaction(function () use ($invite, $username, $displayName, $request) {
+            if (!$this->tokens->claimInvite($invite->id)) {
+                return null;
+            }
+            $user = $this->users->create($username, $displayName, $request->input('password'), $invite->createdBy);
+            $this->tokens->recordInviteUser($invite->id, $user->id);
+
+            return $user;
+        }) ?? throw self::deadLink();
         $this->auth->login($user);
 
         return $this->redirect('/write', "Welcome, {$user->displayName}! Write your first post.");
@@ -134,8 +143,20 @@ final class AuthController extends Controller
             return $this->page('reset', ['resetUser' => $user, 'errors' => $errors], 'Choose a new password', 422);
         }
 
-        $this->users->setPassword($user->id, $password);
-        $this->tokens->markPasswordResetUsed($reset['id']);
+        $consumed = $this->db->transaction(function () use ($reset, $user, $password): bool {
+            if (!$this->tokens->consumePasswordReset($reset['id'])) {
+                return false;
+            }
+            $this->users->setPassword($user->id, $password);
+
+            return true;
+        });
+        if (!$consumed) {
+            throw self::deadLink();
+        }
+
+        // Reload: changing the password logged out every session, including this user's old one.
+        $user = $this->users->find($user->id) ?? throw self::deadLink();
         if (!$user->isActive) {
             return $this->redirect('/', 'Password changed, but this account is switched off. Ask another author to turn it back on.');
         }
@@ -155,10 +176,12 @@ final class AuthController extends Controller
 
     /**
      * Only follow redirects to paths on this site, never to another host.
+     * Control characters and spaces are refused too: browsers strip tabs
+     * and newlines from URLs, which could turn "/\t/evil" into "//evil".
      */
     private static function safeNext(string $next): string
     {
-        return preg_match('#^/(?![/\\\\])#', $next) === 1 ? $next : '/';
+        return preg_match('#^/(?![/\\\\])[^\x00-\x20\x7f]*$#', $next) === 1 ? $next : '/';
     }
 
     private static function deadLink(): HttpException

@@ -4,6 +4,8 @@
  * @var \BroChat\Model\Post $post
  * @var string $body
  * @var list<string> $errors
+ * @var array<int, string> $altTexts
+ * @var list<int> $removeIds
  * @var int $maxLength
  * @var int $maxPhotos
  */
@@ -25,10 +27,10 @@
                     <div>
                         <label>
                             Description (for screen readers)
-                            <input type="text" name="alt[<?= $photo->id ?>]" value="<?= $this->e($photo->altText) ?>" maxlength="300">
+                            <input type="text" name="alt[<?= $photo->id ?>]" value="<?= $this->e($altTexts[$photo->id] ?? $photo->altText) ?>" maxlength="300">
                         </label>
                         <label class="checkbox">
-                            <input type="checkbox" name="remove_photos[]" value="<?= $photo->id ?>"> Remove this photo
+                            <input type="checkbox" name="remove_photos[]" value="<?= $photo->id ?>"<?= in_array($photo->id, $removeIds, true) ? ' checked' : '' ?>> Remove this photo
                         </label>
                     </div>
                 </div>

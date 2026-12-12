@@ -9,7 +9,6 @@ use BroChat\Auth\LoginThrottle;
 use BroChat\Auth\Session;
 use BroChat\Content\PhotoProcessor;
 use BroChat\Content\PostFormatter;
-use BroChat\Content\Slugger;
 use BroChat\Controller\AccountController;
 use BroChat\Controller\AuthController;
 use BroChat\Controller\AuthorsController;
@@ -141,10 +140,9 @@ final class App
                 $auth,
                 $this->posts,
                 $this->photos,
-                new Slugger($this->posts->slugExists(...)),
                 $this->config,
             ),
-            AuthController::class => new AuthController($view, $session, $auth, $this->users, $this->tokens),
+            AuthController::class => new AuthController($view, $session, $auth, $this->users, $this->tokens, $this->db),
             AccountController::class => new AccountController($view, $session, $auth, $this->users),
             AuthorsController::class => new AuthorsController($view, $session, $auth, $this->users, $this->tokens, $this->config),
             default => throw new \LogicException("Unknown controller {$class}"),

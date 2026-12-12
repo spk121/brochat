@@ -93,7 +93,10 @@ final class PostFormatter
         return rtrim(mb_substr($plain, 0, $length - 1)) . '…';
     }
 
-    private function inline(string $text): string
+    /**
+     * @param bool $allowLinks false inside a link's label, where a nested <a> would be invalid
+     */
+    private function inline(string $text, bool $allowLinks = true): string
     {
         $html = '';
         $offset = 0;
@@ -104,7 +107,7 @@ final class PostFormatter
             $start = $match[0][1];
             $html .= self::escape(substr($text, $offset, $start - $offset));
             $offset = $start + strlen($whole);
-            $html .= $this->renderToken($match, $offset);
+            $html .= $this->renderToken($match, $offset, $allowLinks);
         }
 
         return $html . self::escape(substr($text, $offset));
@@ -113,16 +116,21 @@ final class PostFormatter
     /**
      * @param array<int|string, array{0: ?string, 1: int}> $match
      * @param int $offset end of the match; moved back if a bare URL gives up trailing punctuation
+     * @param bool $allowLinks whether tags, mentions and URLs may become links here
      */
-    private function renderToken(array $match, int &$offset): string
+    private function renderToken(array $match, int &$offset, bool $allowLinks): string
     {
         $group = static fn(string $name): ?string => $match[$name][0] ?? null;
+
+        if (!$allowLinks && ($group('link') ?? $group('url') ?? $group('tag') ?? $group('mention')) !== null) {
+            return self::escape((string) $match[0][0]);
+        }
 
         if ($group('code') !== null) {
             return '<code>' . self::escape((string) $group('code_text')) . '</code>';
         }
         if ($group('link') !== null) {
-            return self::anchor((string) $group('link_url'), $this->inline((string) $group('link_text')));
+            return self::anchor((string) $group('link_url'), $this->inline((string) $group('link_text'), allowLinks: false));
         }
         if (($url = $group('url')) !== null) {
             $trimmed = rtrim($url, self::URL_TRAILING_PUNCTUATION);
@@ -131,10 +139,10 @@ final class PostFormatter
             return self::anchor($trimmed, self::escape($trimmed));
         }
         if ($group('strong') !== null) {
-            return '<strong>' . $this->inline((string) $group('strong_text')) . '</strong>';
+            return '<strong>' . $this->inline((string) $group('strong_text'), $allowLinks) . '</strong>';
         }
         if ($group('em') !== null) {
-            return '<em>' . $this->inline((string) $group('em_text')) . '</em>';
+            return '<em>' . $this->inline((string) $group('em_text'), $allowLinks) . '</em>';
         }
         if (($name = $group('tag_name')) !== null) {
             $tag = mb_strtolower($name);

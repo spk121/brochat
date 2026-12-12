@@ -4,31 +4,14 @@ declare(strict_types=1);
 
 namespace BroChat\Content;
 
-use Closure;
-
 /**
- * Builds short, readable, unique URL slugs from the start of a post.
+ * Builds short, readable URL slugs from the start of a post.
+ * PostRepository::create() adds a -2, -3… suffix if one is taken.
  */
 final class Slugger
 {
     private const int MAX_WORDS = 6;
     private const int MAX_LENGTH = 50;
-
-    /**
-     * @param Closure(string): bool $exists whether a slug is already taken
-     */
-    public function __construct(private readonly Closure $exists) {}
-
-    public function slugFor(string $text): string
-    {
-        $base = self::slugify($text);
-        $slug = $base;
-        for ($n = 2; ($this->exists)($slug); $n++) {
-            $slug = "{$base}-{$n}";
-        }
-
-        return $slug;
-    }
 
     public static function slugify(string $text): string
     {

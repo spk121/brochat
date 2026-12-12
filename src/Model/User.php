@@ -15,6 +15,7 @@ final readonly class User
         public ?int $invitedBy,
         public ?string $lastLoginAt,
         public string $createdAt,
+        public int $sessionEpoch = 0,
     ) {}
 
     /**
@@ -31,6 +32,7 @@ final readonly class User
             invitedBy: isset($row['invited_by']) ? (int) $row['invited_by'] : null,
             lastLoginAt: isset($row['last_login_at']) ? (string) $row['last_login_at'] : null,
             createdAt: (string) $row['created_at'],
+            sessionEpoch: (int) ($row['session_epoch'] ?? 0),
         );
     }
 }

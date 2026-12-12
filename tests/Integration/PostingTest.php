@@ -159,4 +159,46 @@ final class PostingTest extends AppTestCase
         self::assertSame(404, $this->get('/post/nope')->status);
         self::assertSame(404, $this->get('/author/nobody')->status);
     }
+
+    public function testEditFormKeepsPhotoChangesWhenShowingErrors(): void
+    {
+        $mike = $this->createAuthor();
+        $photo = new \BroChat\Content\ProcessedPhoto('2026/12/a.jpg', '2026/12/a.thumb.jpg', 100, 100);
+        $post = $this->app->posts->create($mike->id, 'snap', 'Snap', [], [$photo]);
+        $photoId = $post->photos[0]->id;
+        $this->loginAs($mike);
+
+        $response = $this->post('/post/snap/edit', [
+            'body' => str_repeat('a', $this->app->config->postMaxLength + 1),
+            'alt' => [$photoId => 'A dog on a skateboard'],
+            'remove_photos' => [(string) $photoId],
+        ]);
+
+        self::assertSame(422, $response->status);
+        self::assertStringContainsString('value="A dog on a skateboard"', $response->body);
+        self::assertStringContainsString('value="' . $photoId . '" checked', $response->body);
+    }
+
+    public function testAtomUpdatedReflectsEditsToOlderPosts(): void
+    {
+        $mike = $this->createAuthor();
+        $this->app->posts->create($mike->id, 'older', 'Older', [], []);
+        $this->app->posts->create($mike->id, 'newer', 'Newer', [], []);
+        $this->app->db->execute("UPDATE posts SET created_at = '2020-01-01 00:00:00', updated_at = '2020-01-01 00:00:00' WHERE slug = 'newer'");
+        $this->app->db->execute("UPDATE posts SET created_at = '2019-01-01 00:00:00', updated_at = '2021-06-01 00:00:00' WHERE slug = 'older'");
+
+        $xml = simplexml_load_string($this->get('/feed.xml')->body) ?: self::fail();
+
+        self::assertSame('2021-06-01T00:00:00+00:00', (string) $xml->updated);
+    }
+
+    public function testSlugIsChosenInsideTheInsert(): void
+    {
+        $mike = $this->createAuthor();
+        $this->app->posts->create($mike->id, 'post', 'first', [], []);
+
+        $post = $this->app->posts->create($mike->id, 'post', 'second', [], []);
+
+        self::assertSame('post-2', $post->slug);
+    }
 }

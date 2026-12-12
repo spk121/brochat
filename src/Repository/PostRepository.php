@@ -21,7 +21,7 @@ final class PostRepository
         return $this->hydrate($this->db->fetchAll(self::SELECT . ' WHERE p.slug = ?', [$slug]))[0] ?? null;
     }
 
-    public function slugExists(string $slug): bool
+    private function slugExists(string $slug): bool
     {
         return $this->db->fetchValue('SELECT 1 FROM posts WHERE slug = ?', [$slug]) !== null;
     }
@@ -66,12 +66,20 @@ final class PostRepository
     }
 
     /**
+     * Insert a post. Its slug is $baseSlug, or $baseSlug-2, -3… if that is taken;
+     * the choice is made inside the insert's transaction, so concurrent posts can't collide.
+     *
      * @param list<string> $tags
      * @param list<ProcessedPhoto> $photos
      */
-    public function create(int $userId, string $slug, string $body, array $tags, array $photos): Post
+    public function create(int $userId, string $baseSlug, string $body, array $tags, array $photos): Post
     {
-        $this->db->transaction(function () use ($userId, $slug, $body, $tags, $photos): void {
+        $slug = $this->db->transaction(function () use ($userId, $baseSlug, $body, $tags, $photos): string {
+            $slug = $baseSlug;
+            for ($n = 2; $this->slugExists($slug); $n++) {
+                $slug = "{$baseSlug}-{$n}";
+            }
+
             $now = Clock::now();
             $this->db->execute(
                 'INSERT INTO posts (user_id, slug, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
@@ -80,6 +88,8 @@ final class PostRepository
             $postId = $this->db->lastInsertId();
             $this->replaceTags($postId, $tags);
             $this->addPhotos($postId, $photos);
+
+            return $slug;
         });
 
         return $this->findBySlug($slug) ?? throw new \LogicException('Inserted post vanished');

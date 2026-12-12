@@ -3,7 +3,7 @@
  * @var \BroChat\View $this
  * @var list<\BroChat\Model\Post> $posts
  */
-$updated = $posts !== [] ? $posts[0]->updatedAt : \BroChat\Clock::now();
+$updated = $posts !== [] ? max(array_map(static fn(\BroChat\Model\Post $p): string => $p->updatedAt, $posts)) : \BroChat\Clock::now();
 echo '<?xml version="1.0" encoding="utf-8"?>', "\n";
 ?>
 <feed xmlns="http://www.w3.org/2005/Atom">

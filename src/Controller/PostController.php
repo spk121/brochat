@@ -29,7 +29,6 @@ final class PostController extends Controller
         Auth $auth,
         private readonly PostRepository $posts,
         private readonly PhotoProcessor $photos,
-        private readonly Slugger $slugger,
         private readonly Config $config,
     ) {
         parent::__construct($view, $session, $auth);
@@ -75,13 +74,12 @@ final class PostController extends Controller
             return $this->compose($body, $errors);
         }
 
-        $post = $this->posts->create(
-            $user->id,
-            $this->slugger->slugFor($body),
-            $body,
-            PostFormatter::extractTags($body),
-            $processed,
-        );
+        try {
+            $post = $this->posts->create($user->id, Slugger::slugify($body), $body, PostFormatter::extractTags($body), $processed);
+        } catch (\Throwable $e) {
+            $this->photos->deleteFiles(...self::filesOf($processed));
+            throw $e;
+        }
 
         return $this->redirect($this->view->postUrl($post), 'Posted.');
     }
@@ -118,10 +116,15 @@ final class PostController extends Controller
         if ($errors !== []) {
             $this->photos->deleteFiles(...self::filesOf($processed));
 
-            return $this->editForm($post, $body, $errors);
+            return $this->editForm($post, $body, $errors, $altTexts, $removeIds);
         }
 
-        $removed = $this->posts->update($post, $body, PostFormatter::extractTags($body), $processed, $removeIds, $altTexts);
+        try {
+            $removed = $this->posts->update($post, $body, PostFormatter::extractTags($body), $processed, $removeIds, $altTexts);
+        } catch (\Throwable $e) {
+            $this->photos->deleteFiles(...self::filesOf($processed));
+            throw $e;
+        }
         $this->photos->deleteFiles(...self::filesOf($removed));
 
         return $this->redirect($this->view->postUrl($post), 'Saved.');
@@ -153,13 +156,17 @@ final class PostController extends Controller
 
     /**
      * @param list<string> $errors
+     * @param array<int, string> $altTexts photo descriptions as submitted, by photo id
+     * @param list<int> $removeIds photos ticked for removal
      */
-    private function editForm(Post $post, string $body, array $errors = []): Response
+    private function editForm(Post $post, string $body, array $errors = [], array $altTexts = [], array $removeIds = []): Response
     {
         return $this->page('edit', [
             'post' => $post,
             'body' => $body,
             'errors' => $errors,
+            'altTexts' => $altTexts,
+            'removeIds' => $removeIds,
             'maxLength' => $this->config->postMaxLength,
             'maxPhotos' => PhotoProcessor::MAX_PHOTOS_PER_POST,
         ], 'Edit post', $errors === [] ? 200 : 422);

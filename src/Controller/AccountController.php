@@ -77,7 +77,8 @@ final class AccountController extends Controller
         }
 
         $this->users->setPassword($user->id, $password);
-        $this->session->regenerate();
+        // That logged out every session; log this one back in under the new password.
+        $this->auth->login($this->users->find($user->id) ?? $user);
 
         return $this->redirect('/account', 'Password changed.');
     }

@@ -26,7 +26,7 @@ final class AccountsTest extends AppTestCase
     {
         $this->createAuthor('mike');
 
-        foreach (['https://evil.example', '//evil.example', '/\\evil.example'] as $next) {
+        foreach (['https://evil.example', '//evil.example', '/\\evil.example', "/\t/evil.example", "/\n/evil.example", '/ /evil.example'] as $next) {
             $response = $this->post('/login', ['username' => 'mike', 'password' => 'correct horse', 'next' => $next]);
             self::assertRedirect($response, '/');
             $this->logout();
@@ -174,5 +174,65 @@ final class AccountsTest extends AppTestCase
         self::assertSame(1, preg_match($pattern, $html, $matches), "No link matching {$pattern}");
 
         return $matches[0];
+    }
+
+    public function testPasswordResetLogsOutOtherSessions(): void
+    {
+        $dave = $this->createAuthor('dave');
+        $this->loginAs($dave);
+        $stolenSession = $this->session;
+
+        $this->session = new \BroChat\Auth\Session();
+        $token = $this->app->tokens->createPasswordReset($dave->id, null);
+        $this->post("/reset/{$token}", ['password' => 'new password 1', 'password_confirm' => 'new password 1']);
+        self::assertSame(200, $this->get('/write')->status, 'The person who reset is logged in');
+
+        $this->session = $stolenSession;
+        self::assertRedirect($this->get('/write'), '/login?next=%2Fwrite');
+    }
+
+    public function testChangingPasswordLogsOutOtherSessionsButNotThisOne(): void
+    {
+        $mike = $this->createAuthor('mike');
+        $this->loginAs($mike);
+        $otherSession = $this->session;
+
+        $this->session = new \BroChat\Auth\Session();
+        $this->loginAs($mike);
+        $this->post('/account/password', [
+            'current_password' => 'correct horse', 'password' => 'brand new pass', 'password_confirm' => 'brand new pass',
+        ]);
+        self::assertSame(200, $this->get('/write')->status);
+
+        $this->session = $otherSession;
+        self::assertRedirect($this->get('/write'), '/login?next=%2Fwrite');
+    }
+
+    public function testInviteCanOnlyBeClaimedOnce(): void
+    {
+        $token = $this->app->tokens->createInvite(null);
+        $invite = $this->app->tokens->findValidInvite($token) ?? self::fail();
+
+        // Two requests that both looked the invite up before either used it.
+        self::assertTrue($this->app->tokens->claimInvite($invite->id));
+        self::assertFalse($this->app->tokens->claimInvite($invite->id));
+    }
+
+    public function testPasswordResetCanOnlyBeConsumedOnce(): void
+    {
+        $dave = $this->createAuthor('dave');
+        $token = $this->app->tokens->createPasswordReset($dave->id, null);
+        $reset = $this->app->tokens->findValidPasswordReset($token) ?? self::fail();
+
+        self::assertTrue($this->app->tokens->consumePasswordReset($reset['id']));
+        self::assertFalse($this->app->tokens->consumePasswordReset($reset['id']));
+    }
+
+    public function testPasswordsLongerThanBcryptAcceptsAreRejected(): void
+    {
+        self::assertSame([], \BroChat\Repository\UserRepository::validatePassword(str_repeat('a', 72), str_repeat('a', 72)));
+        self::assertNotSame([], \BroChat\Repository\UserRepository::validatePassword(str_repeat('a', 73), str_repeat('a', 73)));
+        // Multi-byte characters count by bytes: 25 × 3 bytes = 75.
+        self::assertNotSame([], \BroChat\Repository\UserRepository::validatePassword(str_repeat('€', 25), str_repeat('€', 25)));
     }
 }

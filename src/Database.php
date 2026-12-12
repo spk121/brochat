@@ -115,20 +115,23 @@ final class Database
     /**
      * Run $work inside a transaction, committing on success and rolling back on error.
      *
+     * The transaction is IMMEDIATE: it takes SQLite's write lock up front, so
+     * a read-then-write inside $work cannot interleave with another writer.
+     *
      * @template T
      * @param callable(): T $work
      * @return T
      */
     public function transaction(callable $work): mixed
     {
-        $this->pdo->beginTransaction();
+        $this->pdo->exec('BEGIN IMMEDIATE');
         try {
             $result = $work();
-            $this->pdo->commit();
+            $this->pdo->exec('COMMIT');
 
             return $result;
         } catch (Throwable $e) {
-            $this->pdo->rollBack();
+            $this->pdo->exec('ROLLBACK');
             throw $e;
         }
     }

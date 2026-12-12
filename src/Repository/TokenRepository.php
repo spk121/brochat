@@ -44,12 +44,21 @@ final class TokenRepository
         return $row === null ? null : Invite::fromRow($row);
     }
 
-    public function markInviteUsed(int $inviteId, int $usedBy): void
+    /**
+     * Mark an invite used. Returns false if it was already used or has expired,
+     * so of two requests racing to use the same link, only one succeeds.
+     */
+    public function claimInvite(int $inviteId): bool
     {
-        $this->db->execute(
-            'UPDATE invites SET used_by = ?, used_at = ? WHERE id = ?',
-            [$usedBy, Clock::now(), $inviteId],
-        );
+        return $this->db->execute(
+            'UPDATE invites SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?',
+            [Clock::now(), $inviteId, Clock::now()],
+        ) === 1;
+    }
+
+    public function recordInviteUser(int $inviteId, int $userId): void
+    {
+        $this->db->execute('UPDATE invites SET used_by = ? WHERE id = ?', [$userId, $inviteId]);
     }
 
     /**
@@ -98,9 +107,15 @@ final class TokenRepository
         return $row === null ? null : ['id' => (int) $row['id'], 'user_id' => (int) $row['user_id']];
     }
 
-    public function markPasswordResetUsed(int $resetId): void
+    /**
+     * Mark a reset link used. Returns false if it was already used or has expired.
+     */
+    public function consumePasswordReset(int $resetId): bool
     {
-        $this->db->execute('UPDATE password_resets SET used_at = ? WHERE id = ?', [Clock::now(), $resetId]);
+        return $this->db->execute(
+            'UPDATE password_resets SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?',
+            [Clock::now(), $resetId, Clock::now()],
+        ) === 1;
     }
 
     private static function newToken(): string

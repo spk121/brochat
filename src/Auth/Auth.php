@@ -19,7 +19,8 @@ final class Auth
     ) {}
 
     /**
-     * The logged-in author, or null. A deactivated account is logged out on its next request.
+     * The logged-in author, or null. A session ends on its next request if the
+     * account was switched off or its password changed since it logged in.
      */
     public function user(): ?User
     {
@@ -27,7 +28,8 @@ final class Auth
             $this->loaded = true;
             $id = $this->session->get('user_id');
             $user = is_int($id) ? $this->users->find($id) : null;
-            if ($user !== null && !$user->isActive) {
+            $stale = $user !== null && $this->session->get('session_epoch') !== $user->sessionEpoch;
+            if ($user !== null && (!$user->isActive || $stale)) {
                 $this->logout();
                 $user = null;
             }
@@ -60,6 +62,7 @@ final class Auth
     {
         $this->session->regenerate();
         $this->session->set('user_id', $user->id);
+        $this->session->set('session_epoch', $user->sessionEpoch);
         $this->users->recordLogin($user->id);
         $this->user = $user;
         $this->loaded = true;

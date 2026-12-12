@@ -39,13 +39,4 @@ final class SluggerTest extends TestCase
     {
         self::assertLessThanOrEqual(50, strlen(Slugger::slugify(str_repeat('supercalifragilistic ', 6))));
     }
-
-    public function testSlugForAvoidsTakenSlugs(): void
-    {
-        $taken = ['hello', 'hello-2'];
-        $slugger = new Slugger(static fn(string $slug): bool => in_array($slug, $taken, true));
-
-        self::assertSame('hello-3', $slugger->slugFor('Hello'));
-        self::assertSame('goodbye', $slugger->slugFor('Goodbye'));
-    }
 }

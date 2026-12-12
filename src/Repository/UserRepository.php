@@ -12,6 +12,8 @@ final class UserRepository
 {
     public const string USERNAME_PATTERN = '/^[A-Za-z0-9_]{2,30}$/';
     public const int MIN_PASSWORD_LENGTH = 10;
+    /** bcrypt ignores everything after the first 72 bytes. */
+    public const int MAX_PASSWORD_BYTES = 72;
     private const string DUMMY_HASH = '$2y$10$45O.UIC3gsWy1EvG8L/9dOxOjFMT1u5hdcxyXbFWrusSECxg1tgtC';
 
     public function __construct(private readonly Database $db) {}
@@ -74,16 +76,23 @@ final class UserRepository
         }
 
         if (password_needs_rehash($hash, PASSWORD_DEFAULT)) {
-            $this->setPassword((int) $row['id'], $password);
+            // Same password, stronger hash: not a credential change, so sessions stay valid.
+            $this->db->execute(
+                'UPDATE users SET password_hash = ? WHERE id = ?',
+                [password_hash($password, PASSWORD_DEFAULT), (int) $row['id']],
+            );
         }
 
         return User::fromRow($row);
     }
 
+    /**
+     * Replace a password. This ends every existing session for the user.
+     */
     public function setPassword(int $userId, string $password): void
     {
         $this->db->execute(
-            'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?',
+            'UPDATE users SET password_hash = ?, session_epoch = session_epoch + 1, updated_at = ? WHERE id = ?',
             [password_hash($password, PASSWORD_DEFAULT), Clock::now(), $userId],
         );
     }
@@ -137,6 +146,9 @@ final class UserRepository
         $errors = [];
         if (mb_strlen($password) < self::MIN_PASSWORD_LENGTH) {
             $errors[] = 'Passwords must be at least ' . self::MIN_PASSWORD_LENGTH . ' characters.';
+        }
+        if (strlen($password) > self::MAX_PASSWORD_BYTES) {
+            $errors[] = 'Passwords can be at most ' . self::MAX_PASSWORD_BYTES . ' bytes (72 plain letters, fewer with accents or emoji).';
         }
         if ($password !== $confirm) {
             $errors[] = 'The two passwords do not match.';

@@ -39,6 +39,14 @@ final class PostFormatterTest extends TestCase
             '[a site](https://example.com/x?a=1&b=2)',
             '<p><a href="https://example.com/x?a=1&amp;b=2" rel="nofollow noopener noreferrer">a site</a></p>',
         ];
+        yield 'link labels contain no other links' => [
+            '[#punk with @mike at https://x.com](https://example.com)',
+            '<p><a href="https://example.com" rel="nofollow noopener noreferrer">#punk with @mike at https://x.com</a></p>',
+        ];
+        yield 'link labels keep formatting' => [
+            '[**loud** stuff](https://example.com)',
+            '<p><a href="https://example.com" rel="nofollow noopener noreferrer"><strong>loud</strong> stuff</a></p>',
+        ];
         yield 'javascript link is not a link' => [
             '[click](javascript:alert(1))',
             '<p>[click](javascript:alert(1))</p>',
