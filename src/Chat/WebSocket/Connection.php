@@ -13,6 +13,8 @@ namespace BroChat\Chat\WebSocket;
 final class Connection
 {
     public const int MAX_MESSAGE_BYTES = 64 * 1024;
+    /** A client this far behind on reading is dropped rather than buffered for. */
+    public const int MAX_OUTGOING_BYTES = 1024 * 1024;
 
     private static int $nextId = 1;
 
@@ -25,6 +27,7 @@ final class Connection
     private string $fragments = '';
     private float $lastHeard;
     private bool $awaitingPong = false;
+    private bool $closedLocally = false;
 
     /** Application data, such as the authenticated user. */
     public mixed $attachment = null;
@@ -35,8 +38,9 @@ final class Connection
     public function __construct(
         public readonly mixed $stream,
         public readonly string $peer,
-        float $now,
+        public readonly float $createdAt,
     ) {
+        $now = $createdAt;
         $this->id = self::$nextId++;
         $this->lastHeard = $now;
     }
@@ -52,6 +56,17 @@ final class Connection
     }
 
     /**
+     * Whether messages decoded alongside the current state change should still be
+     * delivered: yes while open, and when the peer sent them just before its own
+     * close; no once this side has started closing.
+     */
+    public function acceptsMessages(): bool
+    {
+        return $this->state === ConnectionState::Open
+            || ($this->state === ConnectionState::Closed && !$this->closedLocally);
+    }
+
+    /**
      * Process bytes from the socket.
      *
      * While handshaking, returns the complete request head once it has arrived.
@@ -62,9 +77,16 @@ final class Connection
      */
     public function receive(string $bytes, float $now): array
     {
+        if ($this->state === ConnectionState::Closed) {
+            return [];  // nothing more to hear; just finishing writing
+        }
         $this->inbound .= $bytes;
-        $this->lastHeard = $now;
-        $this->awaitingPong = false;
+        if ($this->state === ConnectionState::Open) {
+            // Only an open connection's traffic counts as signs of life. Handshake and
+            // close deadlines are fixed, so trickling bytes can't hold a socket open.
+            $this->lastHeard = $now;
+            $this->awaitingPong = false;
+        }
 
         if ($this->state === ConnectionState::Handshaking) {
             $end = strpos($this->inbound, "\r\n\r\n");
@@ -82,12 +104,21 @@ final class Connection
         }
 
         $messages = [];
-        while ($this->state !== ConnectionState::Closed
-            && ($frame = Frame::decode($this->inbound, self::MAX_MESSAGE_BYTES)) !== null) {
-            $message = $this->handleFrame($frame);
-            if ($message !== null) {
-                $messages[] = $message;
+        try {
+            while ($this->state !== ConnectionState::Closed
+                && ($frame = Frame::decode($this->inbound, self::MAX_MESSAGE_BYTES)) !== null) {
+                $message = $this->handleFrame($frame);
+                if ($message !== null && $this->state === ConnectionState::Open) {
+                    $messages[] = $message;
+                }
             }
+        } catch (ProtocolException $e) {
+            // Nothing after a protocol error can be trusted or needs keeping.
+            $this->inbound = '';
+            $this->fragments = '';
+            $this->fragmentOpcode = null;
+
+            throw $e;
         }
 
         return $messages;
@@ -103,12 +134,13 @@ final class Connection
     {
         $this->outbound .= Handshake::rejection($status, $reason);
         $this->state = ConnectionState::Closed;
+        $this->closedLocally = true;
     }
 
     public function sendText(string $text): void
     {
         if ($this->state === ConnectionState::Open) {
-            $this->outbound .= (new Frame(Frame::TEXT, $text))->encode();
+            $this->enqueue((new Frame(Frame::TEXT, $text))->encode());
         }
     }
 
@@ -122,8 +154,10 @@ final class Connection
             return;
         }
         // Close reasons are limited to 123 bytes so the frame stays under 125.
-        $this->outbound .= (new Frame(Frame::CLOSE, pack('n', $code) . substr($reason, 0, 123)))->encode();
+        $reason = mb_strcut($reason, 0, 123, 'UTF-8');
         $this->state = ConnectionState::Closing;
+        $this->closedLocally = true;
+        $this->enqueue((new Frame(Frame::CLOSE, pack('n', $code) . $reason))->encode());
     }
 
     /**
@@ -136,8 +170,8 @@ final class Connection
             return false;
         }
         if ($this->state === ConnectionState::Open && $silence > $pingAfter && !$this->awaitingPong) {
-            $this->outbound .= (new Frame(Frame::PING, 'brochat'))->encode();
             $this->awaitingPong = true;
+            $this->enqueue((new Frame(Frame::PING, 'brochat'))->encode());
         }
 
         return true;
@@ -167,7 +201,24 @@ final class Connection
 
     public function markClosed(): void
     {
-        $this->state = ConnectionState::Closed;
+        if ($this->state !== ConnectionState::Closed) {
+            $this->state = ConnectionState::Closed;
+            $this->closedLocally = true;
+        }
+    }
+
+    /**
+     * Queue bytes for the socket, or give up on a client that has stopped reading.
+     */
+    private function enqueue(string $bytes): void
+    {
+        if (strlen($this->outbound) + strlen($bytes) > self::MAX_OUTGOING_BYTES) {
+            $this->outbound = '';
+            $this->markClosed();  // isFinished() is now true: the server drops the socket
+
+            return;
+        }
+        $this->outbound .= $bytes;
     }
 
     /**
@@ -177,15 +228,16 @@ final class Connection
     {
         switch ($frame->opcode) {
             case Frame::PING:
-                $this->outbound .= (new Frame(Frame::PONG, $frame->payload))->encode();
+                $this->enqueue((new Frame(Frame::PONG, $frame->payload))->encode());
 
                 return null;
             case Frame::PONG:
                 return null;
             case Frame::CLOSE:
                 if ($this->state === ConnectionState::Open) {
+                    $code = self::closeCode($frame->payload);
                     // Echo the peer's status code back, as the RFC asks.
-                    $this->outbound .= (new Frame(Frame::CLOSE, substr($frame->payload, 0, 2)))->encode();
+                    $this->enqueue((new Frame(Frame::CLOSE, $code === null ? '' : pack('n', $code)))->encode());
                 }
                 $this->state = ConnectionState::Closed;
 
@@ -221,6 +273,29 @@ final class Connection
 
                 return self::validText($message);
         }
+    }
+
+    /**
+     * The status code of a well-formed close payload (RFC 6455 sections 5.5.1 and 7.4), or null if it has none.
+     *
+     * @throws ProtocolException
+     */
+    private static function closeCode(string $payload): ?int
+    {
+        if ($payload === '') {
+            return null;
+        }
+        if (strlen($payload) === 1) {
+            throw new ProtocolException('Close payload of one byte.', CloseCode::PROTOCOL_ERROR);
+        }
+        $code = (ord($payload[0]) << 8) | ord($payload[1]);
+        $sendable = ($code >= 1000 && $code <= 1003) || ($code >= 1007 && $code <= 1014) || ($code >= 3000 && $code <= 4999);
+        if (!$sendable) {
+            throw new ProtocolException("Close code {$code} may not be sent.", CloseCode::PROTOCOL_ERROR);
+        }
+        self::validText(substr($payload, 2));
+
+        return $code;
     }
 
     /**

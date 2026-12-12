@@ -87,7 +87,11 @@ final readonly class Config
         $parts = parse_url($this->baseUrl);
         $origin = ($parts['scheme'] ?? 'http') . '://' . ($parts['host'] ?? 'localhost');
 
-        return isset($parts['port']) ? "{$origin}:{$parts['port']}" : $origin;
+        $port = $parts['port'] ?? null;
+        $defaultPort = ($parts['scheme'] ?? 'http') === 'https' ? 443 : 80;
+
+        // Browsers leave a default port out of Origin, so it must be left out here too.
+        return $port !== null && $port !== $defaultPort ? "{$origin}:{$port}" : $origin;
     }
 
     /**

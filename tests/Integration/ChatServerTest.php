@@ -52,7 +52,8 @@ final class ChatServerTest extends AppTestCase
         self::assertSame(['dave', 'mike'], array_column($b['ready']['presence'], 'username'));
         self::assertSame(['dave', 'mike'], array_column($this->receive($a['socket'])['presence'], 'username'));
 
-        $this->send($a['socket'], ['type' => 'say', 'text' => 'hi @dave, *look*']);
+        $this->send($a['socket'], ['type' => 'say', 'text' => 'hi @dave, *look*', 'ref' => 'r1']);
+        self::assertSame(['type' => 'sent', 'ref' => 'r1'], $this->receive($a['socket']));
         foreach ([$a['socket'], $b['socket']] as $socket) {
             $event = $this->receive($socket);
             self::assertSame('message', $event['type']);
@@ -80,6 +81,36 @@ final class ChatServerTest extends AppTestCase
 
         $resumed = $this->join($mike, after: $first->id);
         self::assertSame(['<p>two</p>'], array_column($resumed['ready']['messages'], 'html'));
+        self::assertFalse($resumed['ready']['reset']);
+        self::assertTrue($fresh['ready']['reset']);
+    }
+
+    public function testTooFarBehindStartsAfresh(): void
+    {
+        $mike = $this->createAuthor();
+        $first = $this->app->chat->add($mike->id, 'old');
+        for ($i = 1; $i <= 201; $i++) {
+            $this->app->chat->add($mike->id, "message {$i}");
+        }
+
+        // Rather than a partial catch-up with a hole after it, the client gets the latest 50 and is told to reset.
+        $ready = $this->join($mike, after: $first->id)['ready'];
+        self::assertTrue($ready['reset']);
+        self::assertCount(50, $ready['messages']);
+        self::assertSame('<p>message 201</p>', $ready['messages'][49]['html']);
+    }
+
+    public function testLastWordsBeforeClosingAreKept(): void
+    {
+        $mike = $this->createAuthor();
+        $a = $this->join($mike);
+
+        // Say something and leave in one packet, as a closing tab might.
+        fwrite($a['socket'], (new Frame(Frame::TEXT, (string) json_encode(['type' => 'say', 'text' => 'bye'])))->encode(mask: true)
+            . (new Frame(Frame::CLOSE, pack('n', CloseCode::GOING_AWAY)))->encode(mask: true));
+        $this->pumpUntil(fn(): bool => $this->app->chat->recent() !== []);
+
+        self::assertSame('bye', $this->app->chat->recent()[0]->body);
     }
 
     public function testRefusesBadTickets(): void
@@ -130,7 +161,7 @@ final class ChatServerTest extends AppTestCase
         $a = $this->join($this->createAuthor());
 
         $this->send($a['socket'], ['type' => 'say', 'text' => '  ']);
-        self::assertSame(['type' => 'error', 'error' => 'Say something first.'], $this->receive($a['socket']));
+        self::assertSame(['type' => 'error', 'error' => 'Say something first.', 'ref' => ''], $this->receive($a['socket']));
 
         $this->send($a['socket'], ['type' => 'dance']);
         self::assertSame('error', $this->receive($a['socket'])['type']);

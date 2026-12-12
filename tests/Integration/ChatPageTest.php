@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BroChat\Tests\Integration;
 
+use BroChat\Model\ChatMessage;
 use BroChat\Repository\ChatRepository;
 
 final class ChatPageTest extends AppTestCase
@@ -74,6 +75,16 @@ final class ChatPageTest extends AppTestCase
         self::assertSame(422, $tooFast->status);
         self::assertStringContainsString('Slow down', $tooFast->body);
         self::assertStringContainsString('one more</textarea>', $tooFast->body, 'The text is kept');
+    }
+
+    public function testSendChecksAndInsertsTogether(): void
+    {
+        $mike = $this->createAuthor();
+
+        self::assertSame('Say something first.', $this->app->chat->send($mike->id, ' '));
+        $message = $this->app->chat->send($mike->id, " hi\r\n");
+        self::assertInstanceOf(ChatMessage::class, $message);
+        self::assertSame('hi', $message->body);
     }
 
     public function testNeedsCsrf(): void

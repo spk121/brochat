@@ -25,13 +25,15 @@ use Throwable;
  *
  *   client → server
  *     {"type": "auth", "ticket": "…", "after": 123}   first message; "after" is optional
- *     {"type": "say", "text": "…"}
+ *     {"type": "say", "text": "…", "ref": "…"}           ref is echoed in "sent" or "error"
  *
  *   server → client
- *     {"type": "ready", "you": {…}, "messages": [message…], "presence": [person…]}
+ *     {"type": "ready", "you": {…}, "messages": [message…], "presence": [person…], "reset": bool}
+ *         reset: the client was too far behind to catch up; replace its history with these
+ *     {"type": "sent", "ref": "…"}                       a "say" was accepted
  *     {"type": "message", "message": message}
  *     {"type": "presence", "presence": [person…]}
- *     {"type": "error", "error": "…"}
+ *     {"type": "error", "error": "…", "ref": "…"}
  *
  *   message = {"id", "author": person, "html", "iso", "time"}
  *   person  = {"username", "displayName"}
@@ -44,6 +46,9 @@ final class ChatServer implements Handler
     private const float AUTH_TIMEOUT = 10.0;
     private const float RECHECK_EVERY = 15.0;
     private const int RECENT_ON_JOIN = 50;
+    /** A reconnecting client further behind than this starts again from the recent messages. */
+    private const int MAX_CATCH_UP = 200;
+    private const int BROADCAST_PAGE = 100;
 
     /** @var array<int, Connection> every open connection, keyed by id */
     private array $connections = [];
@@ -155,15 +160,20 @@ final class ChatServer implements Handler
         unset($this->authDeadlines[$connection->id]);
 
         $after = $data['after'] ?? 0;
-        $history = is_int($after) && $after > 0
-            ? $this->messages->after($after)
-            : $this->messages->recent(self::RECENT_ON_JOIN);
+        $resuming = is_int($after) && $after > 0;
+        $history = $resuming ? $this->messages->after($after, self::MAX_CATCH_UP + 1) : [];
+        // Catch-up is all or nothing, so a client's history never has a hole in it.
+        $reset = !$resuming || count($history) > self::MAX_CATCH_UP;
+        if ($reset) {
+            $history = $this->messages->recent(self::RECENT_ON_JOIN);
+        }
 
         $this->send($connection, [
             'type' => 'ready',
             'you' => self::person($client->username, $client->displayName),
             'messages' => array_map($this->present(...), $history),
             'presence' => $this->presence(),
+            'reset' => $reset,
         ]);
         $this->broadcastPresence($connection);
     }
@@ -174,23 +184,27 @@ final class ChatServer implements Handler
     private function say(Connection $connection, ChatClient $client, array $data): void
     {
         $text = is_string($data['text'] ?? null) ? $data['text'] : '';
-        $refusal = $this->messages->refusal($client->userId, $text);
-        if ($refusal !== null) {
-            $this->send($connection, ['type' => 'error', 'error' => $refusal]);
+        $ref = is_string($data['ref'] ?? null) ? mb_substr($data['ref'], 0, 64) : '';
+
+        $result = $this->messages->send($client->userId, $text);
+        if (is_string($result)) {
+            $this->send($connection, ['type' => 'error', 'error' => $result, 'ref' => $ref]);
 
             return;
         }
-
-        $this->messages->add($client->userId, $text);
+        $this->send($connection, ['type' => 'sent', 'ref' => $ref]);
         $this->broadcastNewMessages();
     }
 
     private function broadcastNewMessages(): void
     {
-        foreach ($this->messages->after($this->lastBroadcastId) as $message) {
-            $this->lastBroadcastId = $message->id;
-            $this->broadcast(['type' => 'message', 'message' => $this->present($message)]);
-        }
+        do {
+            $new = $this->messages->after($this->lastBroadcastId, self::BROADCAST_PAGE);
+            foreach ($new as $message) {
+                $this->lastBroadcastId = $message->id;
+                $this->broadcast(['type' => 'message', 'message' => $this->present($message)]);
+            }
+        } while (count($new) === self::BROADCAST_PAGE);
     }
 
     /**

@@ -24,6 +24,8 @@
     let retryDelay = 1000;
     let retryTimer = null;
     let unseen = 0;
+    let pending = null;  // {ref, text}: sent, not yet accepted; the text stays in the box until it is
+    let nextRef = 1;
 
     const setStatus = (text, state) => {
         status.textContent = text;
@@ -128,6 +130,11 @@
                     retryDelay = 1000;
                     me = data.you;
                     setStatus('Live', 'live');
+                    if (data.reset) {
+                        // Too far behind to catch up without a gap: start from the recent messages.
+                        log.replaceChildren();
+                        lastId = 0;
+                    }
                     append(data.messages);
                     showPresence(data.presence);
                     break;
@@ -137,7 +144,19 @@
                 case 'presence':
                     showPresence(data.presence);
                     break;
+                case 'sent':
+                    if (pending && data.ref === pending.ref) {
+                        // Clear the box only if it still holds what was sent, not a newer draft.
+                        if (textarea.value === pending.text) {
+                            textarea.value = '';
+                        }
+                        pending = null;
+                    }
+                    break;
                 case 'error':
+                    if (pending && data.ref === pending.ref) {
+                        pending = null;  // refused: the text is still in the box to edit or resend
+                    }
                     showError(data.error);
                     break;
             }
@@ -146,6 +165,7 @@
         socket.addEventListener('close', () => {
             socket = null;
             ready = false;
+            pending = null;  // unconfirmed text never left the box; it can be sent again
             presence.hidden = true;
             setStatus('Disconnected. Reconnecting…', 'offline');
             retryTimer = setTimeout(reconnect, retryDelay);
@@ -179,12 +199,12 @@
         }
         event.preventDefault();
         const text = textarea.value;
-        if (text.trim() === '') {
-            return;
+        if (text.trim() === '' || pending) {
+            return;  // one message in flight at a time
         }
         clearError();
-        socket.send(JSON.stringify({ type: 'say', text }));
-        textarea.value = '';
+        pending = { ref: String(nextRef++), text };
+        socket.send(JSON.stringify({ type: 'say', text, ref: pending.ref }));
         scrollToBottom();
     });
 

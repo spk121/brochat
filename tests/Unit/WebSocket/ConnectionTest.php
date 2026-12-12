@@ -10,6 +10,7 @@ use BroChat\Chat\WebSocket\ConnectionState;
 use BroChat\Chat\WebSocket\Frame;
 use BroChat\Chat\WebSocket\Handshake;
 use BroChat\Chat\WebSocket\ProtocolException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ConnectionTest extends TestCase
@@ -80,6 +81,82 @@ final class ConnectionTest extends TestCase
 
         $this->connection->receive(self::client(Frame::CLOSE, pack('n', 1008)), 1.0);
         self::assertSame(ConnectionState::Closed, $this->connection->state());
+    }
+
+    public function testTextJustBeforeTheClientsCloseIsDelivered(): void
+    {
+        $this->open();
+
+        $received = $this->connection->receive(self::client(Frame::TEXT, 'bye') . self::client(Frame::CLOSE, ''), 1.0);
+
+        self::assertSame(['bye'], $received);
+        self::assertTrue($this->connection->acceptsMessages(), 'The peer closed; its last words still count');
+        self::assertSame((new Frame(Frame::CLOSE, ''))->encode(), $this->connection->outgoing());
+    }
+
+    public function testNothingIsDeliveredOnceTheServerIsClosing(): void
+    {
+        $this->open();
+        $this->connection->close();
+
+        self::assertSame([], $this->connection->receive(self::client(Frame::TEXT, 'late'), 1.0));
+        self::assertFalse($this->connection->acceptsMessages());
+    }
+
+    /**
+     * @return iterable<string, array{string, int}>
+     */
+    public static function badClosePayloads(): iterable
+    {
+        yield 'one byte' => ["\x03", CloseCode::PROTOCOL_ERROR];
+        yield 'reserved 1005' => [pack('n', 1005), CloseCode::PROTOCOL_ERROR];
+        yield 'unassigned 2000' => [pack('n', 2000), CloseCode::PROTOCOL_ERROR];
+        yield 'bad UTF-8 reason' => [pack('n', 1000) . "\xC3\x28", CloseCode::INVALID_PAYLOAD];
+    }
+
+    #[DataProvider('badClosePayloads')]
+    public function testInvalidClosePayloadsAreRejected(string $payload, int $code): void
+    {
+        $this->open();
+
+        try {
+            $this->connection->receive(self::client(Frame::CLOSE, $payload), 1.0);
+            self::fail('Expected a ProtocolException');
+        } catch (ProtocolException $e) {
+            self::assertSame($code, $e->closeCode);
+        }
+        self::assertFalse($this->connection->hasOutgoing(), 'The bad payload is not echoed');
+    }
+
+    public function testProtocolErrorsDiscardBufferedInput(): void
+    {
+        $this->open();
+
+        try {
+            // A bad frame followed by a valid one in the same read.
+            $this->connection->receive(self::client(Frame::BINARY, 'x') . self::client(Frame::TEXT, 'after'), 1.0);
+            self::fail('Expected a ProtocolException');
+        } catch (ProtocolException) {
+        }
+        $this->connection->close(CloseCode::UNSUPPORTED_DATA);
+        $this->connection->acknowledgeWritten(strlen($this->connection->outgoing()));
+
+        // Only the close reply matters now; the old buffered frame is gone.
+        self::assertSame([], $this->connection->receive(self::client(Frame::CLOSE, pack('n', 1000)), 2.0));
+        self::assertSame(ConnectionState::Closed, $this->connection->state());
+    }
+
+    public function testClientsThatStopReadingAreDropped(): void
+    {
+        $this->open();
+        $chunk = str_repeat('x', 60 * 1024);
+
+        for ($i = 0; $i < 20 && !$this->connection->isFinished(); $i++) {
+            $this->connection->sendText($chunk);
+        }
+
+        self::assertTrue($this->connection->isFinished());
+        self::assertFalse($this->connection->hasOutgoing());
     }
 
     public function testInvalidUtf8IsRejected(): void

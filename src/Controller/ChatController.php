@@ -50,11 +50,10 @@ final class ChatController extends Controller
         $user = $this->requireUser();
         $text = $request->input('text');
 
-        $refusal = $this->messages->refusal($user->id, $text);
-        if ($refusal !== null) {
-            return $this->room($text, [$refusal]);
+        $result = $this->messages->send($user->id, $text);
+        if (is_string($result)) {
+            return $this->room($text, [$result]);
         }
-        $this->messages->add($user->id, $text);
 
         return $this->redirect('/chat#latest');
     }

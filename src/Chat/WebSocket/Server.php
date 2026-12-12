@@ -18,6 +18,8 @@ final class Server
 {
     private const float TICK_SECONDS = 1.0;
     private const float HANDSHAKE_TIMEOUT = 10.0;
+    /** How long a closing connection gets to finish the close handshake. */
+    private const float CLOSE_TIMEOUT = 5.0;
     private const float PING_AFTER = 30.0;
     private const float DROP_AFTER = 75.0;
     private const float STOP_GRACE = 3.0;
@@ -30,6 +32,8 @@ final class Server
     private array $connections = [];
     /** @var array<int, true> connections the handler has seen open and not yet seen close */
     private array $announced = [];
+    /** @var array<int, float> when each closing connection was first seen closing */
+    private array $closingSince = [];
     private bool $running = false;
     private bool $stopping = false;
     private float $stopDeadline = 0.0;
@@ -203,7 +207,7 @@ final class Server
                 }
             } else {
                 foreach ($received as $message) {
-                    if ($connection->isOpen()) {
+                    if ($connection->acceptsMessages()) {
                         $this->handler->onMessage($connection, $message);
                     }
                 }
@@ -254,9 +258,11 @@ final class Server
     private function housekeeping(float $now): void
     {
         foreach ($this->connections as $connection) {
-            $timedOut = $connection->state() === ConnectionState::Handshaking
-                ? !$connection->checkAlive($now, PHP_FLOAT_MAX, self::HANDSHAKE_TIMEOUT)
-                : !$connection->checkAlive($now, self::PING_AFTER, self::DROP_AFTER);
+            $timedOut = match ($connection->state()) {
+                ConnectionState::Handshaking => $now - $connection->createdAt > self::HANDSHAKE_TIMEOUT,
+                ConnectionState::Open => !$connection->checkAlive($now, self::PING_AFTER, self::DROP_AFTER),
+                default => $now - ($this->closingSince[$connection->id] ??= $now) > self::CLOSE_TIMEOUT,
+            };
             if ($timedOut) {
                 $this->disconnect($connection);
             } elseif ($connection->hasOutgoing()) {
@@ -270,7 +276,7 @@ final class Server
         if (!isset($this->connections[$connection->id])) {
             return;
         }
-        unset($this->connections[$connection->id]);
+        unset($this->connections[$connection->id], $this->closingSince[$connection->id]);
         $connection->markClosed();
         $this->settle($connection);
         @fclose($connection->stream);

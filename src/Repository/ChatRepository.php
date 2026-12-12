@@ -25,6 +25,20 @@ final class ChatRepository
     public function __construct(private readonly Database $db) {}
 
     /**
+     * Post a message, or say why not. The checks and the insert share one write
+     * transaction, so the web form and the chat server can't both slip under the rate limit.
+     *
+     * @return ChatMessage|string the new message, or the reason it was refused
+     */
+    public function send(int $userId, string $body): ChatMessage|string
+    {
+        /** @var ChatMessage|string */
+        return $this->db->transaction(
+            fn(): ChatMessage|string => $this->refusal($userId, $body) ?? $this->add($userId, $body),
+        );
+    }
+
+    /**
      * Why a message can't be sent, or null if it can.
      */
     public function refusal(int $userId, string $body): ?string
@@ -46,6 +60,9 @@ final class ChatRepository
         return null;
     }
 
+    /**
+     * Insert without checks; use send() for anything an author typed.
+     */
     public function add(int $userId, string $body): ChatMessage
     {
         $this->db->execute(
@@ -76,7 +93,7 @@ final class ChatRepository
     }
 
     /**
-     * Messages newer than $afterId, oldest first.
+     * Up to $limit messages newer than $afterId, oldest first.
      *
      * @return list<ChatMessage>
      */
