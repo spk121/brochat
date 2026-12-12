@@ -7,17 +7,20 @@ namespace BroChat;
 use BroChat\Auth\Auth;
 use BroChat\Auth\LoginThrottle;
 use BroChat\Auth\Session;
+use BroChat\Chat\ChatTicket;
 use BroChat\Content\PhotoProcessor;
 use BroChat\Content\PostFormatter;
 use BroChat\Controller\AccountController;
 use BroChat\Controller\AuthController;
 use BroChat\Controller\AuthorsController;
+use BroChat\Controller\ChatController;
 use BroChat\Controller\FeedController;
 use BroChat\Controller\PostController;
 use BroChat\Http\HttpException;
 use BroChat\Http\Request;
 use BroChat\Http\Response;
 use BroChat\Http\Router;
+use BroChat\Repository\ChatRepository;
 use BroChat\Repository\PostRepository;
 use BroChat\Repository\TokenRepository;
 use BroChat\Repository\UserRepository;
@@ -29,13 +32,15 @@ use Throwable;
 final class App
 {
     private const string CONTENT_SECURITY_POLICY = "default-src 'self'; img-src 'self' data: blob:; "
-        . "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+        . "connect-src 'self' %s; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
     public readonly UserRepository $users;
     public readonly PostRepository $posts;
     public readonly TokenRepository $tokens;
     public readonly PhotoProcessor $photos;
-    private readonly PostFormatter $formatter;
+    public readonly ChatRepository $chat;
+    public readonly ChatTicket $chatTickets;
+    public readonly PostFormatter $formatter;
 
     /** @var Router<array{class-string, string}> */
     private readonly Router $router;
@@ -49,6 +54,8 @@ final class App
         $this->posts = new PostRepository($db);
         $this->tokens = new TokenRepository($db);
         $this->photos = new PhotoProcessor($config->mediaDir);
+        $this->chat = new ChatRepository($db);
+        $this->chatTickets = new ChatTicket($config->dataDir);
         $this->formatter = new PostFormatter(
             fn(string $name): ?string => $this->users->findByUsername($name)?->username,
         );
@@ -94,6 +101,10 @@ final class App
         $r->post('/authors/{username}/activate', [AuthorsController::class, 'activate']);
         $r->post('/authors/{username}/reset-link', [AuthorsController::class, 'resetLink']);
 
+        $r->get('/chat', [ChatController::class, 'index']);
+        $r->post('/chat', [ChatController::class, 'say']);
+        $r->get('/chat/ticket', [ChatController::class, 'ticket']);
+
         return $r;
     }
 
@@ -114,7 +125,7 @@ final class App
         }
 
         return $response
-            ->withHeader('Content-Security-Policy', self::CONTENT_SECURITY_POLICY)
+            ->withHeader('Content-Security-Policy', $this->contentSecurityPolicy())
             ->withHeader('X-Content-Type-Options', 'nosniff')
             ->withHeader('Referrer-Policy', 'same-origin')
             ->withHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
@@ -145,10 +156,25 @@ final class App
             AuthController::class => new AuthController($view, $session, $auth, $this->users, $this->tokens, $this->db),
             AccountController::class => new AccountController($view, $session, $auth, $this->users),
             AuthorsController::class => new AuthorsController($view, $session, $auth, $this->users, $this->tokens, $this->config),
+            ChatController::class => new ChatController($view, $session, $auth, $this->chat, $this->chatTickets),
             default => throw new \LogicException("Unknown controller {$class}"),
         };
 
         return $controller->{$method}($request, $params);
+    }
+
+    /**
+     * The chat socket may live on another origin (another port in development),
+     * and older browsers don't count ws:/wss: as 'self', so name it explicitly.
+     */
+    private function contentSecurityPolicy(): string
+    {
+        $parts = parse_url($this->config->chatSocketUrl());
+        $origin = isset($parts['scheme'], $parts['host'])
+            ? $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '')
+            : '';
+
+        return sprintf(self::CONTENT_SECURITY_POLICY, $origin);
     }
 
     private function view(Session $session, Auth $auth): View

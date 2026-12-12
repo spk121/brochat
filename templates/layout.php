@@ -25,6 +25,7 @@ $siteTitle = $this->config->siteTitle;
     <nav class="site-nav" aria-label="Main">
         <?php if ($this->user !== null): ?>
             <a class="button" href="/write">Write</a>
+            <a href="/chat">Chat</a>
             <a href="/authors">Authors</a>
             <a href="/account">Account</a>
             <form method="post" action="/logout">

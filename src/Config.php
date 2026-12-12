@@ -22,6 +22,8 @@ final readonly class Config
         public int $sessionDays = 30,
         public int $postMaxLength = 5000,
         public bool $debug = false,
+        public string $chatListen = 'tcp://127.0.0.1:8765',
+        public string $chatUrl = '',
     ) {}
 
     /**
@@ -52,6 +54,8 @@ final readonly class Config
             sessionDays: (int) ($values['session_days'] ?? $defaults->sessionDays),
             postMaxLength: (int) ($values['post_max_length'] ?? $defaults->postMaxLength),
             debug: (bool) ($values['debug'] ?? $defaults->debug),
+            chatListen: $string('chat_listen', $defaults->chatListen),
+            chatUrl: $string('chat_url', $defaults->chatUrl),
         );
     }
 
@@ -73,6 +77,33 @@ final readonly class Config
     public function sessionDir(): string
     {
         return $this->dataDir . '/sessions';
+    }
+
+    /**
+     * The site's origin, e.g. "https://bro.example": the only page origin the chat server accepts.
+     */
+    public function origin(): string
+    {
+        $parts = parse_url($this->baseUrl);
+        $origin = ($parts['scheme'] ?? 'http') . '://' . ($parts['host'] ?? 'localhost');
+
+        $port = $parts['port'] ?? null;
+        $defaultPort = ($parts['scheme'] ?? 'http') === 'https' ? 443 : 80;
+
+        // Browsers leave a default port out of Origin, so it must be left out here too.
+        return $port !== null && $port !== $defaultPort ? "{$origin}:{$port}" : $origin;
+    }
+
+    /**
+     * Where browsers open the chat WebSocket: chat_url, or /chat/socket on the site itself.
+     */
+    public function chatSocketUrl(): string
+    {
+        if ($this->chatUrl !== '') {
+            return $this->chatUrl;
+        }
+
+        return (string) preg_replace('#^http#', 'ws', $this->origin()) . '/chat/socket';
     }
 
     private static function resolvePath(string $path, string $rootDir): string

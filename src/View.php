@@ -84,6 +84,12 @@ final class View
         return $this->formatter->toHtml($post->body);
     }
 
+    /** Any author-written text as safe HTML, formatted like a post. */
+    public function formatted(string $text): string
+    {
+        return $this->formatter->toHtml($text);
+    }
+
     /**
      * A post's photos and text as HTML with absolute URLs, for feed readers.
      */
@@ -143,6 +149,12 @@ final class View
     public function isoDate(string $stored): string
     {
         return Clock::parse($stored)->format(DATE_ATOM);
+    }
+
+    /** A chat message's time in the site's timezone; ChatServer sends the same format. */
+    public function chatTime(string $stored): string
+    {
+        return Clock::parse($stored)->setTimezone(new DateTimeZone($this->config->timezone))->format('j M, g:i a');
     }
 
     /** A stored UTC timestamp in the site's timezone, for people to read. */
