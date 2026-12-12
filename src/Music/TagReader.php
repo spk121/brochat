@@ -44,7 +44,7 @@ final class TagReader
     ];
 
     /** MP4 boxes that only contain other boxes, on the way to the ones we read. */
-    private const array MP4_CONTAINERS = ['moov', 'trak', 'mdia', 'minf', 'stbl', 'udta', 'ilst'];
+    private const array MP4_CONTAINERS = ['moov', 'mdia', 'minf', 'stbl', 'udta', 'ilst'];
 
     /** The ID3v1 genre list, which ID3v2 TCON frames and MP4 gnre atoms also refer to. */
     private const array GENRES = [
@@ -111,8 +111,6 @@ final class TagReader
         } finally {
             fclose($file);
         }
-        // Everything we parse has a length; no length means we didn't find the audio.
-        $tags->recognised = $tags->duration !== null && $tags->duration > 0;
 
         return $tags;
     }
@@ -138,6 +136,8 @@ final class TagReader
         $tags->mime = 'audio/mpeg';
         $this->readId3v1($tags);
         $tags->duration = $this->mp3Duration($audioStart);
+        // An MP3 is its frames: finding one (which is what gives a duration) is what recognises it.
+        $tags->recognised = $tags->duration !== null;
     }
 
     /**
@@ -400,6 +400,7 @@ final class TagReader
             $offset += 4;
 
             if ($type === 0) {
+                $tags->recognised = true;  // a STREAMINFO block; a total of 0 samples just means "unknown"
                 $info = $this->at($offset, 18);
                 // Sample rate: 20 bits; total samples: 36 bits.
                 $bits = self::uint64(substr($info, 10, 8));
@@ -465,6 +466,8 @@ final class TagReader
         $rate = 0;
         $preSkip = 0;
 
+        $tags->recognised = str_starts_with($first, "\x01vorbis") || str_starts_with($first, 'OpusHead')
+            || str_starts_with($first, "\x7FFLAC");
         if (str_starts_with($first, "\x01vorbis")) {
             $tags->mime = 'audio/ogg; codecs="vorbis"';
             $rate = self::uint32le(substr($first, 12, 4));
@@ -586,6 +589,9 @@ final class TagReader
                 if ($scale > 0) {
                     $tags->duration = $duration / $scale;
                 }
+            } elseif ($type === 'trak') {
+                $tags->recognised = true;
+                $this->readMp4Boxes($tags, $bodyStart, $bodyEnd, $depth + 1);
             } elseif ($type === 'stsd') {
                 // The first sample entry's type is the codec.
                 $codec = $this->at($bodyStart + 12, 4);
@@ -646,6 +652,7 @@ final class TagReader
             $length = self::uint32le(substr($header, 4, 4));
             $body = $offset + 8;
             if ($id === 'fmt ') {
+                $tags->recognised = true;
                 $byteRate = self::uint32le($this->at($body + 8, 4));
             } elseif ($id === 'data' && $byteRate > 0) {
                 $tags->duration = min($length, $this->size - $body) / $byteRate;

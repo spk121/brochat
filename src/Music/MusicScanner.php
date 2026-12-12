@@ -6,10 +6,6 @@ namespace BroChat\Music;
 
 use BroChat\Clock;
 use BroChat\Database;
-use FilesystemIterator;
-use RecursiveCallbackFilterIterator;
-use RecursiveDirectoryIterator;
-use RecursiveIteratorIterator;
 use SplFileInfo;
 use Throwable;
 
@@ -25,9 +21,15 @@ final class MusicScanner
     public const string VARIOUS_ARTISTS = 'Various artists';
     private const int BATCH = 50;
     private const int COVER_SIZE = 500;
+    private const int MAX_COVER_BYTES = 20 * 1024 * 1024;
+    /** About 80 MB once decoded. */
+    private const int MAX_COVER_PIXELS = 20_000_000;
+    private const int MAX_DEPTH = 12;
     private const array COVER_NAMES = ['cover', 'folder', 'front', 'album', 'albumart', 'albumartsmall'];
 
     private readonly string $root;
+    /** @var list<string> relative paths of folders and files the current scan couldn't read */
+    private array $uninspected = [];
 
     /**
      * @param \Closure(string): void $log
@@ -52,6 +54,7 @@ final class MusicScanner
     public function scan(): array
     {
         $stats = ['added' => 0, 'updated' => 0, 'removed' => 0, 'unchanged' => 0, 'failed' => 0];
+        $this->uninspected = [];
 
         /** @var array<string, array{id: int, size: int, mtime: int}> $known */
         $known = [];
@@ -69,48 +72,77 @@ final class MusicScanner
                 $changed[$path] = $existing['id'] ?? null;
             }
         }
+        $stats['failed'] += count($this->uninspected);
 
-        /** @var array<int, string|null> $touched album id => an embedded picture from one of its tracks */
+        /** @var array<int, true> $touched albums whose tracks changed */
         $touched = [];
+        /** @var array<int, true> $covered albums given a cover in this scan */
+        $covered = [];
         foreach (array_chunk($changed, self::BATCH, true) as $batch) {
-            // Short transactions, so the site and chat can write in between.
-            $this->db->transaction(function () use ($batch, &$stats, &$touched): void {
-                foreach ($batch as $path => $id) {
-                    try {
-                        [$albumId, $picture] = $this->store((string) $path, $id);
-                        $stats[$id === null ? 'added' : 'updated']++;
-                        $touched[$albumId] = ($touched[$albumId] ?? null) ?? $picture;
-                    } catch (Throwable $e) {
-                        $stats['failed']++;
-                        ($this->log)("Skipped {$path}: {$e->getMessage()}");
-                    }
+            // Read the files first, with no lock held...
+            $prepared = [];
+            foreach ($batch as $path => $id) {
+                try {
+                    $prepared[(string) $path] = [$id, $this->prepare((string) $path)];
+                } catch (Throwable $e) {
+                    $stats['failed']++;
+                    ($this->log)("Skipped {$path}: {$e->getMessage()}");
                 }
+            }
+
+            // ...then write them in one short transaction, so the site and chat can write in between...
+            /** @var array<int, array{string, ?string}> $albums album id => [its folder, an embedded picture] */
+            $albums = $this->db->transaction(function () use ($prepared, &$stats, &$touched): array {
+                $albums = [];
+                foreach ($prepared as $path => [$id, $track]) {
+                    [$albumId, $oldAlbumId] = $this->write($path, $id, $track);
+                    $stats[$id === null ? 'added' : 'updated']++;
+                    $touched[$albumId] = true;
+                    if ($oldAlbumId !== null) {
+                        $touched[$oldAlbumId] = true;
+                    }
+                    $albums[$albumId] ??= [$track['folder'], null];
+                    $albums[$albumId][1] ??= $track['picture'];
+                }
+
+                return $albums;
             });
+
+            // ...and make covers afterwards, letting go of each batch's artwork as we go.
+            foreach ($albums as $albumId => [$folder, $picture]) {
+                if (!isset($covered[$albumId]) && $this->updateCover($albumId, $folder, $picture)) {
+                    $covered[$albumId] = true;
+                }
+            }
+            unset($prepared, $albums);
         }
 
-        if ($known !== []) {
-            foreach (array_chunk(array_column($known, 'id'), 500) as $ids) {
-                $marks = implode(',', array_fill(0, count($ids), '?'));
+        // Only what is known to be gone goes: not tracks in folders or files that couldn't be read just now.
+        $gone = array_filter($known, fn(string $path): bool => !$this->wasUninspected($path), ARRAY_FILTER_USE_KEY);
+        foreach (array_chunk(array_column($gone, 'id'), 500) as $ids) {
+            $marks = implode(',', array_fill(0, count($ids), '?'));
+            $this->db->transaction(function () use ($ids, $marks, &$touched): void {
                 foreach ($this->db->fetchAll("SELECT DISTINCT album_id FROM music_tracks WHERE id IN ({$marks})", $ids) as $row) {
-                    $touched[(int) $row['album_id']] ??= null;
+                    $touched[(int) $row['album_id']] = true;
                 }
                 $this->db->execute("DELETE FROM music_tracks WHERE id IN ({$marks})", $ids);
-            }
-            $stats['removed'] = count($known);
+            });
         }
+        $stats['removed'] = count($gone);
 
         // Albums whose cover file has gone (say, a restored database): find their art again.
         foreach ($this->db->fetchAll('SELECT id FROM music_albums WHERE has_cover = 1') as $row) {
             $albumId = (int) $row['id'];
-            if (!isset($touched[$albumId]) && !is_file($this->coverPath($albumId))) {
+            if (!isset($covered[$albumId]) && !is_file($this->coverPath($albumId))) {
                 $this->db->execute('UPDATE music_albums SET has_cover = 0 WHERE id = ?', [$albumId]);
-                $touched[$albumId] = $this->embeddedPicture($albumId);
+                $first = (string) $this->db->fetchValue('SELECT path FROM music_tracks WHERE album_id = ? ORDER BY path LIMIT 1', [$albumId]);
+                $this->updateCover($albumId, dirname($this->root . '/' . $first), null, embeddedFrom: $albumId);
             }
         }
 
         $this->db->transaction(function () use ($touched): void {
-            foreach ($touched as $albumId => $picture) {
-                $this->refreshAlbum($albumId, $picture);
+            foreach (array_keys($touched) as $albumId) {
+                $this->refreshAlbum($albumId);
             }
         });
 
@@ -118,47 +150,71 @@ final class MusicScanner
     }
 
     /**
-     * Audio files under the root, keyed by path relative to it.
+     * Audio files under the root, keyed by path relative to it. Folders and files that
+     * can't be read are noted in $uninspected, so their tracks aren't mistaken for deleted.
      *
      * @return \Generator<string, SplFileInfo>
      */
-    private function files(): \Generator
+    private function files(string $relative = '', int $depth = 0): \Generator
     {
-        $directory = new RecursiveDirectoryIterator(
-            $this->root,
-            FilesystemIterator::SKIP_DOTS | FilesystemIterator::FOLLOW_SYMLINKS,
-        );
-        $filter = new RecursiveCallbackFilterIterator($directory, function (SplFileInfo $file): bool {
-            if (str_starts_with($file->getFilename(), '.')) {
-                return false;  // hidden files, and folders such as .Trash
+        $directory = $relative === '' ? $this->root : "{$this->root}/{$relative}";
+        $entries = @scandir($directory);
+        if ($entries === false) {
+            $this->uninspected[] = $relative;
+            ($this->log)('Could not read the folder ' . ($relative === '' ? $this->root : $relative) . '; keeping what was in it.');
+
+            return;
+        }
+
+        foreach ($entries as $name) {
+            if (str_starts_with($name, '.')) {
+                continue;  // ., .., hidden files, and folders such as .Trash
             }
-            if ($file->isLink()) {
-                // Symlinks are fine, as long as they don't lead out of the music directory.
-                $target = $file->getRealPath();
-                if ($target === false || !str_starts_with($target . '/', $this->root . '/')) {
-                    return false;
+            $path = $relative === '' ? $name : "{$relative}/{$name}";
+            $full = "{$this->root}/{$path}";
+            if (is_link($full) && !$this->isInside(realpath($full))) {
+                continue;  // symlinks are fine, as long as they don't lead out of the music directory
+            }
+            if (is_dir($full)) {
+                if ($depth < self::MAX_DEPTH) {
+                    yield from $this->files($path, $depth + 1);
                 }
+                continue;
             }
-
-            return $file->isDir() || isset(TagReader::EXTENSIONS[strtolower($file->getExtension())]);
-        });
-        $files = new RecursiveIteratorIterator($filter, RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD);
-        $files->setMaxDepth(12);
-
-        foreach ($files as $file) {
-            /** @var SplFileInfo $file */
-            if ($file->isFile() && $file->isReadable()) {
-                yield substr($file->getPathname(), strlen($this->root) + 1) => $file;
+            if (!isset(TagReader::EXTENSIONS[strtolower(pathinfo($name, PATHINFO_EXTENSION))])) {
+                continue;
             }
+            if (!is_readable($full)) {
+                $this->uninspected[] = $path;
+                ($this->log)("Could not read {$path}; keeping it in the library.");
+                continue;
+            }
+            yield $path => new SplFileInfo($full);
         }
     }
 
+    private function wasUninspected(string $path): bool
+    {
+        foreach ($this->uninspected as $prefix) {
+            if ($prefix === '' || $path === $prefix || str_starts_with($path, $prefix . '/')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isInside(string|false $path): bool
+    {
+        return $path !== false && str_starts_with($path . '/', $this->root . '/');
+    }
+
     /**
-     * Read one file and write its track row.
+     * Read one file and work out its track and album. No database access.
      *
-     * @return array{int, ?string} album id, and the file's embedded picture
+     * @return array{key: string, album: string, albumArtist: string, values: list<mixed>, folder: string, picture: ?string}
      */
-    private function store(string $path, ?int $id): array
+    private function prepare(string $path): array
     {
         $full = $this->root . '/' . $path;
         $tags = $this->reader->read($full);
@@ -178,45 +234,62 @@ final class MusicScanner
             ? 'artist:' . mb_strtolower($albumArtist) . "\n" . mb_strtolower($album)
             : 'folder:' . $guess['folder'] . "\n" . mb_strtolower($album);
 
-        $this->db->execute(
-            'INSERT INTO music_albums (grouping_key, title, artist, year, created_at) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (grouping_key) DO NOTHING',
-            [$key, $album, $albumArtist !== '' ? $albumArtist : $artist, $tags->year, Clock::now()],
-        );
-        $albumId = (int) $this->db->fetchValue('SELECT id FROM music_albums WHERE grouping_key = ?', [$key]);
-
         clearstatcache(true, $full);
-        $values = [
-            $albumId, $title, $artist, $tags->discNumber ?? $guess['disc'], $tags->trackNumber ?? $guess['track'],
-            $tags->year, $tags->genre, $tags->duration, $tags->mime, (int) filesize($full), (int) filemtime($full),
+
+        return [
+            'key' => $key,
+            'album' => $album,
+            'albumArtist' => $albumArtist !== '' ? $albumArtist : $artist,
+            'values' => [
+                $title, $artist, $tags->discNumber ?? $guess['disc'], $tags->trackNumber ?? $guess['track'],
+                $tags->year, $tags->genre, $tags->duration, $tags->mime, (int) filesize($full), (int) filemtime($full),
+            ],
+            'folder' => dirname($full),
+            'picture' => $tags->picture,
         ];
+    }
+
+    /**
+     * Write one prepared track.
+     *
+     * @param array{key: string, album: string, albumArtist: string, values: list<mixed>, folder: string, picture: ?string} $track
+     * @return array{int, ?int} its album, and the album it moved from, if it moved
+     */
+    private function write(string $path, ?int $id, array $track): array
+    {
+        $this->db->execute(
+            'INSERT INTO music_albums (grouping_key, title, artist, created_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT (grouping_key) DO NOTHING',
+            [$track['key'], $track['album'], $track['albumArtist'], Clock::now()],
+        );
+        $albumId = (int) $this->db->fetchValue('SELECT id FROM music_albums WHERE grouping_key = ?', [$track['key']]);
+
         if ($id === null) {
             $this->db->execute(
                 'INSERT INTO music_tracks (album_id, title, artist, disc_no, track_no, year, genre, duration, mime,
                     size, mtime, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [...$values, $path, Clock::now()],
+                [$albumId, ...$track['values'], $path, Clock::now()],
             );
-        } else {
-            $old = (int) $this->db->fetchValue('SELECT album_id FROM music_tracks WHERE id = ?', [$id]);
-            $this->db->execute(
-                'UPDATE music_tracks SET album_id = ?, title = ?, artist = ?, disc_no = ?, track_no = ?, year = ?,
-                    genre = ?, duration = ?, mime = ?, size = ?, mtime = ? WHERE id = ?',
-                [...$values, $id],
-            );
-            if ($old !== $albumId) {
-                $this->refreshAlbum($old, null);  // may now be empty
-            }
+
+            return [$albumId, null];
         }
 
-        return [$albumId, $tags->picture];
+        $old = (int) $this->db->fetchValue('SELECT album_id FROM music_tracks WHERE id = ?', [$id]);
+        $this->db->execute(
+            'UPDATE music_tracks SET album_id = ?, title = ?, artist = ?, disc_no = ?, track_no = ?, year = ?,
+                genre = ?, duration = ?, mime = ?, size = ?, mtime = ? WHERE id = ?',
+            [$albumId, ...$track['values'], $id],
+        );
+
+        return [$albumId, $old !== $albumId ? $old : null];
     }
 
     /**
-     * Recompute an album from its tracks: artist, year and cover; delete it if it has none left.
+     * Recompute an album's artist and year from its tracks, or delete it if it has none left.
      */
-    private function refreshAlbum(int $albumId, ?string $picture): void
+    private function refreshAlbum(int $albumId): void
     {
-        $tracks = $this->db->fetchAll('SELECT path, artist, year FROM music_tracks WHERE album_id = ? ORDER BY path', [$albumId]);
+        $tracks = $this->db->fetchAll('SELECT artist, year FROM music_tracks WHERE album_id = ?', [$albumId]);
         if ($tracks === []) {
             $this->db->execute('DELETE FROM music_albums WHERE id = ?', [$albumId]);
             @unlink($this->coverPath($albumId));
@@ -233,13 +306,24 @@ final class MusicScanner
             $sets[] = 'artist = ?';
             $params[] = count($artists) === 1 ? (string) reset($artists) : self::VARIOUS_ARTISTS;
         }
-
-        $cover = $this->folderImage(dirname($this->root . '/' . $tracks[0]['path'])) ?? $picture;
-        if ($cover !== null && $this->saveCover($albumId, $cover)) {
-            $sets[] = 'has_cover = 1';
-        }
-
         $this->db->execute('UPDATE music_albums SET ' . implode(', ', $sets) . ' WHERE id = ?', [...$params, $albumId]);
+    }
+
+    /**
+     * Make an album's cover from an image in its folder, else from embedded art.
+     * File work happens outside any transaction; only the final flag is a (quick) write.
+     *
+     * @param ?int $embeddedFrom with no picture to hand, look for one in this album's files
+     */
+    private function updateCover(int $albumId, string $folder, ?string $picture, ?int $embeddedFrom = null): bool
+    {
+        $image = $this->folderImage($folder) ?? $picture ?? ($embeddedFrom !== null ? $this->embeddedPicture($embeddedFrom) : null);
+        if ($image === null || !$this->saveCover($albumId, $image)) {
+            return false;
+        }
+        $this->db->execute('UPDATE music_albums SET has_cover = 1 WHERE id = ?', [$albumId]);
+
+        return true;
     }
 
     private function embeddedPicture(int $albumId): ?string
@@ -272,8 +356,10 @@ final class MusicScanner
             return [$rank($a), $a] <=> [$rank($b), $b];
         });
         foreach ($images as $image) {
-            if (filesize($image) <= 20 * 1024 * 1024) {
-                $bytes = file_get_contents($image);
+            // Like the audio, a picture may be a symlink, but not to anything outside the library.
+            $real = realpath($image);
+            if ($this->isInside($real) && is_file((string) $real) && filesize((string) $real) <= self::MAX_COVER_BYTES) {
+                $bytes = @file_get_contents((string) $real);
 
                 return $bytes === false ? null : $bytes;
             }
@@ -287,6 +373,11 @@ final class MusicScanner
      */
     private function saveCover(int $albumId, string $bytes): bool
     {
+        // Check the dimensions before decoding: a small file can unpack into gigabytes.
+        $info = @getimagesizefromstring($bytes);
+        if ($info === false || $info[0] < 1 || $info[1] < 1 || $info[0] * $info[1] > self::MAX_COVER_PIXELS) {
+            return false;
+        }
         $image = @imagecreatefromstring($bytes);
         if ($image === false) {
             return false;
@@ -296,6 +387,7 @@ final class MusicScanner
         $scale = min(1, self::COVER_SIZE / max($width, $height));
         $resized = imagecreatetruecolor(max(1, (int) round($width * $scale)), max(1, (int) round($height * $scale)));
         imagecopyresampled($resized, $image, 0, 0, 0, 0, imagesx($resized), imagesy($resized), $width, $height);
+        unset($image);
 
         if (!is_dir($this->coverDir)) {
             mkdir($this->coverDir, 0750, true);

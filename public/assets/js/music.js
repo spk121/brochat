@@ -210,10 +210,19 @@
     const isMusicPage = (url) => url.origin === location.origin
         && (url.pathname === '/music' || url.pathname.startsWith('/music/album/'));
 
+    // Each navigation gets a number; when a newer one has started, an older
+    // response (or failure) is ignored so it cannot overwrite the newer page.
+    let navigation = 0;
+
     async function navigate(url, push) {
+        const current = ++navigation;
         try {
             const response = await fetch(url, { credentials: 'same-origin' });
-            const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+            const html = await response.text();
+            if (current !== navigation) {
+                return;
+            }
+            const page = new DOMParser().parseFromString(html, 'text/html');
             const main = page.querySelector('[data-music-main]');
             if (!response.ok || !main || !isMusicPage(new URL(response.url))) {
                 throw new Error('not a music page');
@@ -226,6 +235,9 @@
             window.scrollTo(0, 0);
             setUpPage();
         } catch {
+            if (current !== navigation) {
+                return;
+            }
             location.href = url;  // e.g. logged out: let the browser handle it properly
         }
     }

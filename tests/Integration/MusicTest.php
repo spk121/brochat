@@ -143,6 +143,68 @@ final class MusicTest extends AppTestCase
         self::assertSame(1, $this->scan()['added']);
     }
 
+    public function testCoverSymlinkedOutOfTheLibraryIsIgnored(): void
+    {
+        $outside = $this->makeTempDirectory();
+        copy(self::FIXTURES . 'cover-art.jpg', "{$outside}/private.jpg");
+        $this->add('id3v23.mp3', 'Band/Record/01.mp3');
+        symlink("{$outside}/private.jpg", "{$this->library}/Band/Record/cover.jpg");
+        $this->scan();
+
+        self::assertFalse($this->app->music->albums(10, 0)[0]->hasCover);
+    }
+
+    public function testAHugePictureIsNotDecoded(): void
+    {
+        // A tiny PNG whose header claims 100000 x 100000 pixels: decoding would need ~40 GB.
+        $header = 'IHDR' . pack('NN', 100_000, 100_000) . "\x08\x02\x00\x00\x00";
+        $png = "\x89PNG\r\n\x1a\n" . pack('N', 13) . $header . pack('N', crc32($header));
+        $this->add('id3v23.mp3', 'Band/Record/01.mp3');
+        file_put_contents("{$this->library}/Band/Record/cover.png", $png);
+        $this->scan();
+
+        self::assertSame(1, $this->app->music->countTracks());
+        self::assertFalse($this->app->music->albums(10, 0)[0]->hasCover);
+    }
+
+    public function testUnreadableFilesKeepTheirTracks(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            self::markTestSkipped('root can read everything, so permissions cannot hide files');
+        }
+        $this->add('id3v23.mp3', 'Band/Record/01.mp3');
+        $this->add('id3v24.mp3', 'Other/Record/01.mp3');
+        self::assertSame(2, $this->scan()['added']);
+
+        chmod("{$this->library}/Band", 0o000);
+        chmod("{$this->library}/Other/Record/01.mp3", 0o000);
+        try {
+            touch("{$this->library}/Other/Record/01.mp3", time() + 10);  // changed, so it must be read again
+            $stats = $this->scan();
+        } finally {
+            chmod("{$this->library}/Band", 0o755);
+            chmod("{$this->library}/Other/Record/01.mp3", 0o644);
+        }
+
+        self::assertSame(0, $stats['removed'], 'A folder or file that cannot be read is not a deleted one');
+        self::assertSame(2, $stats['failed']);
+        self::assertSame(2, $this->app->music->countTracks());
+    }
+
+    public function testFlacWithoutALengthIsStillMusic(): void
+    {
+        $bytes = (string) file_get_contents(self::FIXTURES . 'tagged.flac');
+        // STREAMINFO's total samples: the low 4 bits of byte 21 and bytes 22-25. Zero means unknown.
+        $bytes[21] = chr(ord($bytes[21]) & 0xF0);
+        $bytes = substr_replace($bytes, "\0\0\0\0", 22, 4);
+        file_put_contents("{$this->library}/stream.flac", $bytes);
+
+        $tags = (new TagReader())->read("{$this->library}/stream.flac");
+        self::assertTrue($tags->recognised);
+        self::assertNull($tags->duration);
+        self::assertSame(1, $this->scan()['added']);
+    }
+
     public function testOnlyAuthorsCanListen(): void
     {
         $this->add('id3v23.mp3', 'Bros/Live/one.mp3');
