@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: exif, fileinfo, gd, intl, mbstring, pdo_sqlite
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress
+
+      - name: Code style
+        run: composer lint
+
+      - name: Static analysis
+        run: composer analyse -- --no-progress
+
+      - name: Tests
+        run: composer test
+
+      - name: Shell scripts
+        run: bash -n install.sh

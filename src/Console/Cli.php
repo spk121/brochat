@@ -1,0 +1,164 @@
+<?php
+
+declare(strict_types=1);
+
+namespace BroChat\Console;
+
+use BroChat\App;
+use BroChat\Migrator;
+
+/**
+ * Command-line administration: `bin/brochat <command>`.
+ */
+final class Cli
+{
+    private const string USAGE = <<<'TXT'
+        Usage: bin/brochat <command> [arguments]
+
+        Commands:
+          migrate                     Create or upgrade the database.
+          add-author <username>       Create an author account (asks for a password).
+                     [display name]   Use this for the very first account.
+          invite [note]               Print a single-use invite link.
+          reset-link <username>       Print a single-use password-reset link.
+          authors                     List authors.
+          backup <file>               Write a consistent copy of the database to <file>.
+
+        TXT;
+
+    public function __construct(
+        private readonly App $app,
+        private readonly string $rootDir,
+    ) {}
+
+    /**
+     * @param list<string> $args
+     */
+    public function run(array $args): int
+    {
+        $command = array_shift($args) ?? 'help';
+
+        try {
+            return match ($command) {
+                'migrate' => $this->migrate(),
+                'add-author' => $this->addAuthor($args[0] ?? '', $args[1] ?? ''),
+                'invite' => $this->invite(implode(' ', $args)),
+                'reset-link' => $this->resetLink($args[0] ?? ''),
+                'authors' => $this->authors(),
+                'backup' => $this->backup($args[0] ?? ''),
+                'help', '--help', '-h' => $this->help(),
+                default => $this->fail("Unknown command: {$command}\n\n" . self::USAGE),
+            };
+        } catch (\Throwable $e) {
+            return $this->fail($e->getMessage());
+        }
+    }
+
+    private function migrate(): int
+    {
+        $ran = (new Migrator($this->app->db, $this->rootDir . '/migrations'))->migrate();
+        $this->out($ran === [] ? 'Database is up to date.' : 'Applied: ' . implode(', ', $ran));
+
+        return 0;
+    }
+
+    private function addAuthor(string $username, string $displayName): int
+    {
+        if ($username === '') {
+            return $this->fail('Usage: bin/brochat add-author <username> [display name]');
+        }
+        $displayName = $displayName !== '' ? $displayName : $username;
+        $password = $this->askHidden('Password: ');
+        $confirm = $this->askHidden('Password again: ');
+
+        $errors = $this->app->users->validateNewAccount($username, $displayName, $password, $confirm);
+        if ($errors !== []) {
+            return $this->fail(implode("\n", $errors));
+        }
+
+        $user = $this->app->users->create($username, $displayName, $password);
+        $this->out("Created author @{$user->username}. Log in at {$this->app->config->baseUrl}/login");
+
+        return 0;
+    }
+
+    private function invite(string $note): int
+    {
+        $token = $this->app->tokens->createInvite(null, $note);
+        $this->out("{$this->app->config->baseUrl}/join/{$token}");
+
+        return 0;
+    }
+
+    private function resetLink(string $username): int
+    {
+        $user = $this->app->users->findByUsername($username);
+        if ($user === null) {
+            return $this->fail("No author called '{$username}'.");
+        }
+        $token = $this->app->tokens->createPasswordReset($user->id, null);
+        $this->out("{$this->app->config->baseUrl}/reset/{$token}");
+
+        return 0;
+    }
+
+    private function authors(): int
+    {
+        foreach ($this->app->users->all() as $user) {
+            $status = $user->isActive ? '' : ' (switched off)';
+            $this->out(sprintf('%-20s %s%s', '@' . $user->username, $user->displayName, $status));
+        }
+
+        return 0;
+    }
+
+    private function backup(string $file): int
+    {
+        if ($file === '') {
+            return $this->fail('Usage: bin/brochat backup <file>');
+        }
+        if (file_exists($file)) {
+            return $this->fail("{$file} already exists.");
+        }
+        // VACUUM INTO makes a consistent, compacted copy even while the site is in use.
+        $this->app->db->execute('VACUUM INTO ?', [$file]);
+        $this->out("Database copied to {$file}. Remember to back up the media directory too: {$this->app->config->mediaDir}");
+
+        return 0;
+    }
+
+    private function help(): int
+    {
+        $this->out(rtrim(self::USAGE));
+
+        return 0;
+    }
+
+    private function askHidden(string $prompt): string
+    {
+        fwrite(STDOUT, $prompt);
+        $interactive = function_exists('posix_isatty') && posix_isatty(STDIN);
+        if ($interactive) {
+            shell_exec('stty -echo');
+        }
+        $line = fgets(STDIN);
+        if ($interactive) {
+            shell_exec('stty echo');
+            fwrite(STDOUT, "\n");
+        }
+
+        return rtrim((string) $line, "\r\n");
+    }
+
+    private function out(string $text): void
+    {
+        fwrite(STDOUT, $text . "\n");
+    }
+
+    private function fail(string $message): int
+    {
+        fwrite(STDERR, $message . "\n");
+
+        return 1;
+    }
+}
