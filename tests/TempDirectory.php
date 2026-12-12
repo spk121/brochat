@@ -33,7 +33,7 @@ trait TempDirectory
             );
             foreach ($items as $item) {
                 /** @var \SplFileInfo $item */
-                $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+                $item->isDir() && !$item->isLink() ? rmdir($item->getPathname()) : unlink($item->getPathname());
             }
             rmdir($dir);
         }

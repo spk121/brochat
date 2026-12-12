@@ -6,6 +6,9 @@ namespace BroChat\Http;
 
 final class Response
 {
+    /** @var (\Closure(): void)|null writes the body itself, for large files */
+    private ?\Closure $stream = null;
+
     /**
      * @param array<string, string> $headers
      */
@@ -18,6 +21,31 @@ final class Response
     public static function redirect(string $location, int $status = 303): self
     {
         return new self('', $status, ['Location' => $location]);
+    }
+
+    /**
+     * A response whose body is written by $stream when sent, instead of held in memory.
+     *
+     * @param \Closure(): void $stream
+     */
+    public function withStream(\Closure $stream): self
+    {
+        $clone = clone $this;
+        $clone->stream = $stream;
+
+        return $clone;
+    }
+
+    /** For tests: run the stream and return what it wrote. */
+    public function streamedBody(): string
+    {
+        if ($this->stream === null) {
+            return $this->body;
+        }
+        ob_start();
+        ($this->stream)();
+
+        return (string) ob_get_clean();
     }
 
     public function withHeader(string $name, string $value): self
@@ -34,6 +62,18 @@ final class Response
         foreach ($this->headers as $name => $value) {
             header("{$name}: {$value}");
         }
-        echo $this->body;
+        if ($this->stream === null) {
+            echo $this->body;
+
+            return;
+        }
+        // A long download mustn't hold the session lock, or every other page waits for it.
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        ($this->stream)();
     }
 }

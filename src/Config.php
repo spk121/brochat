@@ -24,6 +24,8 @@ final readonly class Config
         public bool $debug = false,
         public string $chatListen = 'tcp://127.0.0.1:8765',
         public string $chatUrl = '',
+        public string $musicDir = '',
+        public string $musicAccelPrefix = '',
     ) {}
 
     /**
@@ -56,6 +58,8 @@ final readonly class Config
             debug: (bool) ($values['debug'] ?? $defaults->debug),
             chatListen: $string('chat_listen', $defaults->chatListen),
             chatUrl: $string('chat_url', $defaults->chatUrl),
+            musicDir: $string('music_dir', '') === '' ? '' : self::resolvePath($string('music_dir', ''), $rootDir),
+            musicAccelPrefix: $string('music_accel_prefix', $defaults->musicAccelPrefix),
         );
     }
 
@@ -77,6 +81,17 @@ final readonly class Config
     public function sessionDir(): string
     {
         return $this->dataDir . '/sessions';
+    }
+
+    public function musicEnabled(): bool
+    {
+        return $this->musicDir !== '';
+    }
+
+    /** Album covers, made by the music scanner. */
+    public function coverDir(): string
+    {
+        return $this->dataDir . '/covers';
     }
 
     /**

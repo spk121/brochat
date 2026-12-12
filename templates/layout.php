@@ -26,6 +26,7 @@ $siteTitle = $this->config->siteTitle;
         <?php if ($this->user !== null): ?>
             <a class="button" href="/write">Write</a>
             <a href="/chat">Chat</a>
+            <?php if ($this->config->musicEnabled()): ?><a href="/music">Music</a><?php endif ?>
             <a href="/authors">Authors</a>
             <a href="/account">Account</a>
             <form method="post" action="/logout">

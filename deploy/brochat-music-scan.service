@@ -1,0 +1,21 @@
+# Brings the music library up to date with the files in @MUSIC_DIR@.
+# Run by brochat-music-scan.timer; install.sh fills in the paths.
+[Unit]
+Description=BroChat music library scan
+
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+Environment=BROCHAT_CONFIG=@CONFIG_FILE@
+ExecStart=/usr/bin/php @APP_DIR@/bin/brochat music-scan
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=@DATA_DIR@
+ReadOnlyPaths=@MUSIC_DIR@

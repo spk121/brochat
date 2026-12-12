@@ -8,6 +8,8 @@ use BroChat\App;
 use BroChat\Chat\ChatServer;
 use BroChat\Chat\WebSocket\Server;
 use BroChat\Migrator;
+use BroChat\Music\MusicScanner;
+use BroChat\Music\TagReader;
 use DateTimeZone;
 
 /**
@@ -28,6 +30,7 @@ final class Cli
           backup <file>               Write a consistent copy of the database to <file>.
           chat-server [address]       Run the chat's WebSocket server (default: chat_listen
                                       from the config, tcp://127.0.0.1:8765).
+          music-scan                  Update the music library from the files in music_dir.
 
         TXT;
 
@@ -51,6 +54,7 @@ final class Cli
                 'reset-link' => $this->resetLink($args[0] ?? ''),
                 'authors' => $this->authors(),
                 'backup' => $this->backup($args[0] ?? ''),
+                'music-scan' => $this->musicScan(),
                 'chat-server' => $this->chatServer($args[0] ?? $this->app->config->chatListen),
                 'help', '--help', '-h' => $this->help(),
                 default => $this->fail("Unknown command: {$command}\n\n" . self::USAGE),
@@ -129,6 +133,37 @@ final class Cli
         // VACUUM INTO makes a consistent, compacted copy even while the site is in use.
         $this->app->db->execute('VACUUM INTO ?', [$file]);
         $this->out("Database copied to {$file}. Remember to back up the media directory too: {$this->app->config->mediaDir}");
+
+        return 0;
+    }
+
+    private function musicScan(): int
+    {
+        $config = $this->app->config;
+        if (!$config->musicEnabled()) {
+            return $this->fail('Set music_dir in the configuration first.');
+        }
+        $scanner = new MusicScanner(
+            $this->app->db,
+            $config->musicDir,
+            $config->coverDir(),
+            new TagReader(),
+            static function (string $line): void {
+                fwrite(STDERR, $line . "\n");
+            },
+        );
+        $started = microtime(true);
+        $stats = $scanner->scan();
+        $this->out(sprintf(
+            'Scanned %s in %.1fs: %d added, %d updated, %d removed, %d unchanged%s.',
+            $config->musicDir,
+            microtime(true) - $started,
+            $stats['added'],
+            $stats['updated'],
+            $stats['removed'],
+            $stats['unchanged'],
+            $stats['failed'] > 0 ? ", {$stats['failed']} could not be read" : '',
+        ));
 
         return 0;
     }

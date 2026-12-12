@@ -15,12 +15,14 @@ use BroChat\Controller\AuthController;
 use BroChat\Controller\AuthorsController;
 use BroChat\Controller\ChatController;
 use BroChat\Controller\FeedController;
+use BroChat\Controller\MusicController;
 use BroChat\Controller\PostController;
 use BroChat\Http\HttpException;
 use BroChat\Http\Request;
 use BroChat\Http\Response;
 use BroChat\Http\Router;
 use BroChat\Repository\ChatRepository;
+use BroChat\Repository\MusicRepository;
 use BroChat\Repository\PostRepository;
 use BroChat\Repository\TokenRepository;
 use BroChat\Repository\UserRepository;
@@ -40,6 +42,7 @@ final class App
     public readonly PhotoProcessor $photos;
     public readonly ChatRepository $chat;
     public readonly ChatTicket $chatTickets;
+    public readonly MusicRepository $music;
     public readonly PostFormatter $formatter;
 
     /** @var Router<array{class-string, string}> */
@@ -56,6 +59,7 @@ final class App
         $this->photos = new PhotoProcessor($config->mediaDir);
         $this->chat = new ChatRepository($db);
         $this->chatTickets = new ChatTicket($config->dataDir);
+        $this->music = new MusicRepository($db);
         $this->formatter = new PostFormatter(
             fn(string $name): ?string => $this->users->findByUsername($name)?->username,
         );
@@ -100,6 +104,11 @@ final class App
         $r->post('/authors/{username}/deactivate', [AuthorsController::class, 'deactivate']);
         $r->post('/authors/{username}/activate', [AuthorsController::class, 'activate']);
         $r->post('/authors/{username}/reset-link', [AuthorsController::class, 'resetLink']);
+
+        $r->get('/music', [MusicController::class, 'index']);
+        $r->get('/music/album/{id}', [MusicController::class, 'album']);
+        $r->get('/music/track/{id}', [MusicController::class, 'file']);
+        $r->get('/music/cover/{id}', [MusicController::class, 'cover']);
 
         $r->get('/chat', [ChatController::class, 'index']);
         $r->post('/chat', [ChatController::class, 'say']);
@@ -157,6 +166,7 @@ final class App
             AccountController::class => new AccountController($view, $session, $auth, $this->users),
             AuthorsController::class => new AuthorsController($view, $session, $auth, $this->users, $this->tokens, $this->config),
             ChatController::class => new ChatController($view, $session, $auth, $this->chat, $this->chatTickets),
+            MusicController::class => new MusicController($view, $session, $auth, $this->music, $this->config),
             default => throw new \LogicException("Unknown controller {$class}"),
         };
 

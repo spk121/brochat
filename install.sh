@@ -11,6 +11,7 @@ APP_DIR="${APP_DIR:-/var/www/brochat}"
 DATA_DIR="${DATA_DIR:-/var/lib/brochat}"
 CONFIG_DIR="${CONFIG_DIR:-/etc/brochat}"
 PHP_VERSION="${PHP_VERSION:-8.3}"
+MUSIC_DIR="${MUSIC_DIR:-/srv/music}"
 
 CONFIG_FILE="$CONFIG_DIR/brochat.ini"
 MEDIA_DIR="$DATA_DIR/media"
@@ -39,18 +40,26 @@ chown -R root:root "$APP_DIR"
 say "Preparing $DATA_DIR and $CONFIG_DIR"
 install -d -o www-data -g www-data -m 750 "$DATA_DIR" "$MEDIA_DIR"
 install -d -m 755 "$CONFIG_DIR"
+# The music is yours: owned by whoever ran sudo, so you can copy music in without it.
+install -d -m 755 -o "${SUDO_USER:-root}" "$MUSIC_DIR"
 if [[ ! -f "$CONFIG_FILE" ]]; then
     sed -e "s|^base_url = .*|base_url = \"https://$SERVER_NAME\"|" \
         -e "s|^data_dir = .*|data_dir = \"$DATA_DIR\"|" \
         -e "s|^media_dir = .*|media_dir = \"$MEDIA_DIR\"|" \
+        -e "s|^music_dir = .*|music_dir = \"$MUSIC_DIR\"|" \
+        -e "s|^music_accel_prefix = .*|music_accel_prefix = \"/_music/\"|" \
         "$SOURCE_DIR/config/brochat.example.ini" > "$CONFIG_FILE"
     say "Wrote $CONFIG_FILE; edit it to set the site title and timezone"
+elif ! grep -q '^music_dir' "$CONFIG_FILE"; then
+    printf '\n; Added by install.sh: the music collection (see config/brochat.example.ini).\nmusic_dir = "%s"\nmusic_accel_prefix = "/_music/"\n' \
+        "$MUSIC_DIR" >> "$CONFIG_FILE"
+    say "Added music_dir = $MUSIC_DIR to $CONFIG_FILE"
 fi
 
 fill() {
     sed -e "s|@SERVER_NAME@|$SERVER_NAME|g" -e "s|@APP_DIR@|$APP_DIR|g" \
         -e "s|@DATA_DIR@|$DATA_DIR|g" -e "s|@MEDIA_DIR@|$MEDIA_DIR|g" \
-        -e "s|@CONFIG_FILE@|$CONFIG_FILE|g" "$1"
+        -e "s|@CONFIG_FILE@|$CONFIG_FILE|g" -e "s|@MUSIC_DIR@|$MUSIC_DIR|g" "$1"
 }
 
 say "Configuring PHP-FPM and nginx"
@@ -62,11 +71,14 @@ fi
 ln -sf /etc/nginx/sites-available/brochat /etc/nginx/sites-enabled/brochat
 install -d -m 755 /etc/nginx/snippets
 cp "$SOURCE_DIR/deploy/nginx-chat.conf" /etc/nginx/snippets/brochat-chat.conf
-if ! grep -q 'snippets/brochat-chat.conf' /etc/nginx/sites-available/brochat; then
-    echo "NOTE: /etc/nginx/sites-available/brochat predates the chat. Add this line inside" >&2
-    echo "      each server block, next to 'location / {', then run: sudo systemctl reload nginx" >&2
-    echo "          include snippets/brochat-chat.conf;" >&2
-fi
+fill "$SOURCE_DIR/deploy/nginx-music.conf" > /etc/nginx/snippets/brochat-music.conf
+for snippet in brochat-chat brochat-music; do
+    if ! grep -q "snippets/$snippet.conf" /etc/nginx/sites-available/brochat; then
+        echo "NOTE: /etc/nginx/sites-available/brochat predates $snippet.conf. Add this line inside" >&2
+        echo "      each server block, next to 'location / {', then run: sudo systemctl reload nginx" >&2
+        echo "          include snippets/$snippet.conf;" >&2
+    fi
+done
 
 cat > /usr/local/bin/brochat <<WRAPPER
 #!/bin/sh
@@ -83,6 +95,12 @@ fill "$SOURCE_DIR/deploy/brochat-chat.service" > /etc/systemd/system/brochat-cha
 systemctl daemon-reload
 systemctl enable brochat-chat
 systemctl restart brochat-chat
+
+say "Scheduling hourly music scans"
+fill "$SOURCE_DIR/deploy/brochat-music-scan.service" > /etc/systemd/system/brochat-music-scan.service
+cp "$SOURCE_DIR/deploy/brochat-music-scan.timer" /etc/systemd/system/brochat-music-scan.timer
+systemctl daemon-reload
+systemctl enable --now brochat-music-scan.timer
 
 nginx -t
 systemctl reload "php${PHP_VERSION}-fpm" nginx

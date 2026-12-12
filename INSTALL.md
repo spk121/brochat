@@ -25,9 +25,11 @@ The script:
 6. adds the nginx site (`/etc/nginx/sites-available/brochat`), which
    forwards `/chat/socket` to the chat server
    (`/etc/nginx/snippets/brochat-chat.conf`);
-7. installs a `brochat` command and runs the database migrations, and
+7. installs a `brochat` command and runs the database migrations,
 8. installs and starts the chat's WebSocket server as the systemd
-   service `brochat-chat`, listening on `127.0.0.1:8765`.
+   service `brochat-chat`, listening on `127.0.0.1:8765`, and
+9. creates `/srv/music` for your music collection, owned by you, and
+   schedules an hourly scan of it (`brochat-music-scan.timer`).
 
 | What                  | Where                                   |
 |-----------------------|-----------------------------------------|
@@ -37,8 +39,10 @@ The script:
 | Photos                | `/var/lib/brochat/media`                |
 | PHP errors            | the PHP-FPM log, `/var/log/php8.3-fpm.log` |
 | Chat server log       | `journalctl -u brochat-chat`            |
+| Music                 | `/srv/music` (yours; www-data only reads it) |
+| Music scan log        | `journalctl -u brochat-music-scan`      |
 
-`APP_DIR`, `DATA_DIR`, `CONFIG_DIR` and `PHP_VERSION` can also be set on
+`APP_DIR`, `DATA_DIR`, `CONFIG_DIR`, `MUSIC_DIR` and `PHP_VERSION` can also be set on
 the command line to change these locations.
 
 ## HTTPS
@@ -60,16 +64,41 @@ Edit `/etc/brochat/brochat.ini` to set the site title, description and
 timezone. Changes take effect on the next request; restart the chat
 server to pick them up there too: `sudo systemctl restart brochat-chat`.
 
-## Upgrading an install from before the chat
+## Your music
+
+Copy your collection into `/srv/music`, in any folder layout, from your
+own computer for example:
+
+```bash
+rsync -av --chmod=Da+rx,Fa+r ~/Music/ you@blog.example.com:/srv/music/
+```
+
+It shows up at `/music` after the next hourly scan, or straight away
+with `sudo systemctl start brochat-music-scan` (or `sudo brochat
+music-scan`, which prints a summary). A scan only re-reads new or
+changed files, so it's quick. Every logged-in author can listen;
+nobody else can, and the files are never reachable without logging in.
+
+The scan reads tags and embedded cover art from MP3, FLAC, Ogg
+Vorbis/Opus, M4A and WAV files, and uses `cover.jpg`/`folder.jpg` in an
+album's folder if there is one. Files without tags are named from their
+folders: `Artist/Album/03 - Title.mp3`, with `CD1`/`Disc 2` folders as
+disc numbers. Files are sent as they are: browsers play MP3, AAC/M4A,
+Ogg, Opus, FLAC and WAV; other formats (WMA, ALAC on some browsers) are
+listed but crossed out.
+
+## Upgrading an install from before the chat or the music
 
 `install.sh` doesn't overwrite a site file that certbot has edited, so
-add the chat's WebSocket route yourself: put this line inside each
-`server { … }` block of `/etc/nginx/sites-available/brochat` (next to
-`location / {`), then `sudo nginx -t && sudo systemctl reload nginx`.
-The script reminds you if the line is missing.
+add the chat's and the music's routes yourself: put these lines inside
+each `server { … }` block of `/etc/nginx/sites-available/brochat` (next
+to `location / {`), then `sudo nginx -t && sudo systemctl reload nginx`.
+The script reminds you if either is missing. It also adds `music_dir`
+and `music_accel_prefix` to an existing `brochat.ini`.
 
 ```nginx
 include snippets/brochat-chat.conf;
+include snippets/brochat-music.conf;
 ```
 
 ## The first author
@@ -91,11 +120,13 @@ brochat reset-link <username>  Print a password-reset link (e.g. if everyone is 
 brochat authors                List authors.
 brochat backup <file>          Write a consistent copy of the database.
 brochat chat-server [address]  Run the chat server (systemd does this for you).
+brochat music-scan             Update the music library from the music folder.
 ```
 
 ## Backups
 
-Back up two things: the database and the photos.
+Back up two things: the database and the photos. (The music is your
+own copy; album covers are rebuilt by a scan.)
 
 ```bash
 sudo brochat backup /var/lib/brochat/backup-$(date +%F).sqlite
@@ -116,6 +147,10 @@ and data alone.
 ```bash
 sudo rm /etc/nginx/sites-enabled/brochat /etc/nginx/sites-available/brochat
 sudo rm /etc/php/8.3/fpm/pool.d/brochat.conf /usr/local/bin/brochat
+sudo rm /etc/nginx/snippets/brochat-chat.conf /etc/nginx/snippets/brochat-music.conf
+sudo systemctl disable --now brochat-chat brochat-music-scan.timer
+sudo rm /etc/systemd/system/brochat-chat.service /etc/systemd/system/brochat-music-scan.*
+sudo systemctl daemon-reload
 sudo systemctl reload nginx php8.3-fpm
 sudo rm -r /var/www/brochat
 # Only once you're sure you have backups:
